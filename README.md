@@ -6,7 +6,7 @@ Interactive web apps for teaching and research in robotics and control, by Migue
 
 | Demo | Link | Description |
 |---|---|---|
-| Constant deformation Jacobians: guided explainer | [asap-explainer/](https://migaracal.github.io/demos/asap-explainer/) | Beginner-friendly, step-by-step introduction (Next / Previous) from the three-node set to J_fc, J_sg and J_sh, with five runnable robot examples, the last one a failure case. |
+| Constant deformation Jacobians: guided explainer | [asap-explainer/](https://migaracal.github.io/demos/asap-explainer/) | Beginner-friendly, step-by-step introduction (Next / Previous) from the three-node set to J_fc, J_sg and J_sh, with seven runnable robot examples, the last three failure cases (model, buckling, actuation). |
 | Constant deformation Jacobians (ASAP) | [asap/](https://migaracal.github.io/demos/asap/) | Companion to *Lattice-Based Constant Deformation Jacobians for Shape Control of Deformable Objects* (Aranda & Moya-Lasheras, IEEE CDC 2026): ASAP energy, step-by-step derivation, 3D lattices, shape servoing with grippers and robot arms, convergence theory. |
 
 ## Structure

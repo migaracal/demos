@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ASAP – Jacobianos de deformación constantes</title>
-<meta name="claude:search" content="Guided step-by-step explainer of lattice-based constant deformation Jacobians (ASAP). Next/Previous navigation walks from the three-node set (optimal translation, rotation, scale, energy, forces) to lattices, node partitions, J_fc, J_sg, J_sh and proportional control, then five runnable robot examples with a simulated camera, the last one a failure case. Interactive bilingual (Spanish/English) 3D teaching app on lattice-based constant deformation Jacobians (ASAP energy) for shape control of deformable objects. Users drag nodes, follow a step-by-step SO(3) derivation, build and sculpt volumetric lattices, and run proportional shape servoing with one or several grippers or robot arms against an ARAP simulation. Extension tabs add preset shapes, saving lattices to file, UR5, ABB IRB 120 and Franka Panda arms, and a convergence-theory tab with singular values and closed-loop eigenvalues.">
+<meta name="claude:search" content="Guided step-by-step explainer of lattice-based constant deformation Jacobians (ASAP). Next/Previous navigation walks from the three-node set (optimal translation, rotation, scale, energy, forces) to lattices, node partitions, J_fc, J_sg, J_sh and proportional control, then seven runnable robot examples with a simulated camera, the last three failure cases (model, buckling, actuation). Interactive bilingual (Spanish/English) 3D teaching app on lattice-based constant deformation Jacobians (ASAP energy) for shape control of deformable objects. Users drag nodes, follow a step-by-step SO(3) derivation, build and sculpt volumetric lattices, and run proportional shape servoing with one or several grippers or robot arms against an ARAP simulation. Extension tabs add preset shapes, saving lattices to file, UR5, ABB IRB 120 and Franka Panda arms, and a convergence-theory tab with singular values and closed-loop eigenvalues.">
 <style>
 :root{
   --ink:#1f2933; --muted:#667085; --line:#e2e6ea; --panel:#fbfcfd;
@@ -1709,7 +1709,7 @@ function sliderHTML(id, label, min, max, step, val, unit = ""){
 }
 const mods = {}; window.__mods = mods;
 let active = null;
-const TABS = ["ex_triad","ex_lattice","ex_part","ex_ctrl","ex1","ex2","ex3","ex4","ex5"];
+const TABS = ["ex_triad","ex_lattice","ex_part","ex_ctrl","ex1","ex2","ex3","ex4","ex5","ex6","ex7"];
 const GUIDED = true;     // guided explainer: steps with sub-steps and Previous / Next navigation
 
 const isNarrow = () => window.innerWidth <= 820 || window.innerHeight <= 520;   // short tab names
@@ -2626,8 +2626,9 @@ function makeAdv(opt){
     // the cloth lies flat (lattice j along z); everything else stands in the x–y plane
     // cloth and belts lie flat: lattice j (width) along z and k (thickness) along y, so gravity acts across the thin direction
     // (a belt standing on its edge would buckle sideways either way: a bifurcation the controller cannot settle)
-    const flat = cloth || cfg.obj === "belt2" || cfg.obj === "belt3";
+    const flat = cloth || ((cfg.obj === "belt2" || cfg.obj === "belt3") && !opt.edge);
     if (flat && !cloth) y0 = Math.max(.05, (ROB ? .38 : .7));
+    if (opt.edge) y0 = ROB ? .38 : .7;
     ijkOf.forEach(([i,j,k], q) => { rest[3*q] = (i-(nx-1)/2)*dx; rest[3*q+1] = flat ? y0 + k*dz : y0 + j*dy; rest[3*q+2] = flat ? (j-(ny-1)/2)*dy : (k-(nz-1)/2)*dz; });
     objCenter = flat ? new V(0, y0 + (nz-1)*dz/2, 0) : new V(0, y0 + (ny-1)*dy/2, 0);
     at = (i,j,k) => (!Number.isInteger(i)||!Number.isInteger(j)||!Number.isInteger(k)||i<0||j<0||k<0||i>=nx||j>=ny||k>=nz) ? -1 : posIdx[ID(i,j,k)];
@@ -2735,7 +2736,7 @@ function makeAdv(opt){
 
   // ---------------- constraints: ASAP Jacobian + ARAP factorization + grippers ----------------
   function setup(){
-    visCache = null;
+    visCache = null; tCache = {};
     const G = ROB ? cfg.arms : cfg.G;
     const groups = [...Array(G)].map(() => []);
     const anchors = [];
@@ -3036,7 +3037,7 @@ function makeAdv(opt){
       return;
     }
     const Jp = LIN.pinv(J, 1e-9, cfg.mu);
-    const u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));     // u = α Ĵ⁺ e   (e = s* − s)
+    const u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));     // u = α Ĵ⁺ e   (e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>)
     grips.forEach((g, k) => {
       const v = new V(u[6*k], u[6*k+1], u[6*k+2]), w = new V(u[6*k+3], u[6*k+4], u[6*k+5]);
       if (v.length() > VMAX) v.setLength(VMAX); if (w.length() > WMAX) w.setLength(WMAX);
@@ -3096,7 +3097,7 @@ function makeAdv(opt){
     });
   }
   const TGT = { steps: 12, it: 5, max: 900, tol: 5e-8 };
-  let tgtJob = null, refSnaps = null, lastPP = null;
+  let tgtJob = null, refSnaps = null, lastPP = null, tCache = {};
   // optional reference path (opt.refTime seconds): the controller chases intermediate shapes s*(t) that end at the target,
   // instead of the whole jump at once — a large jump can make it take a long detour through the arms' singularities
   function refTarget(){
@@ -3113,7 +3114,13 @@ function makeAdv(opt){
     if (cfg.task === "script" && opt.script){
       const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion, reach: (k, h, R) => !ROB || reachPath(grips[k], h, R) };
       goal = opt.script[phase].goal(ctx);
-      if (goal && opt.script[phase].flip) goal.flip = true;
+      if (goal && opt.script[phase].flip) goal.flip = opt.script[phase].flip;
+      if (goal && opt.script[phase].finger) goal.finger = opt.script[phase].finger({ ijkOf, nx, ny, nz, at, role });
+      // shape: a target given directly as positions (not from the simulation), e.g. a straight belt compressed uniformly
+      if (opt.script[phase].shape){ const f = opt.script[phase].shape; target = servo.map(q => f(R3(q), objCenter.clone())); refSnaps = [servo.map(s => P3(p, s)), target]; tSim = 0; hist = []; return; }
+      const ck = opt.script[phase].cache;
+      if (ck && tCache[ck] && tCache[ck].length === servo.length){ target = tCache[ck].map(v => v.clone()); refSnaps = [servo.map(s => P3(p, s)), target]; tSim = 0; hist = []; return; }
+      if (goal && ck) goal.cache = ck;
     }
     if (!goal)
     for (let tries = 0; tries < 40 && !goal; tries++){
@@ -3142,21 +3149,25 @@ function makeAdv(opt){
     // flip: mirror the free nodes about the horizontal plane through the grippers and let the object settle there. If the
     // mirrored shape is also an equilibrium (a buckled strip snapped to the other side), that becomes the target
     if (goal.flip){
-      const yc = goal.reduce((a, g) => a + g.h.y, 0) / goal.length;
-      for (let q = 0; q < n; q++) if (role[q] === 0) pp[3*q+1] = 2*yc - pp[3*q+1];
+      const ax = goal.flip === "z" ? 2 : 1, key = ax === 2 ? "z" : "y", c0 = goal.reduce((a, g) => a + g.h[key], 0) / goal.length;   // plane through the grippers
+      for (let q = 0; q < n; q++) if (role[q] === 0) pp[3*q+ax] = 2*c0 - pp[3*q+ax];
       for (let q = 0; q < n; q++) qs[q] = [0, 0, 0, 1];
       snaps.length = 1;
     }
     refSnaps = snaps;
+    // finger: a virtual hand holds some free nodes displaced by d while the object settles (a shape the grippers alone cannot make)
+    const F = goal.finger, Fb = F ? F.nodes.map(q => P3(pp, q)) : null;
+    if (F) snaps.length = 1;
     let prev = pp.slice();
     for (let it = 0; it < TGT.max; it += 5){
       arapSolve(pp, qs, 5);
+      if (F) F.nodes.forEach((q, a) => { const x = Fb[a].clone().add(F.d); pp[3*q] = x.x; pp[3*q+1] = x.y; pp[3*q+2] = x.z; });
       let dmax = 0; for (let i = 0; i < pp.length; i++){ const dd = Math.abs(pp[i] - prev[i]); if (dd > dmax) dmax = dd; prev[i] = pp[i]; }
       if (dmax < TGT.tol) break;
       yield;
     }
     lastPP = pp;
-    const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin;
+    const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin; if (goal.cache) fin.cacheKey = goal.cache;
     return fin;
   }
   // advance the background target computation for at most `budget` ms
@@ -3165,7 +3176,7 @@ function makeAdv(opt){
     const t0 = performance.now();
     while (performance.now() - t0 < budget){
       const r = tgtJob.next();
-      if (r.done){ tgtJob = null; target = r.value; tSim = 0; hist = []; return; }
+      if (r.done){ tgtJob = null; target = r.value; if (r.value.cacheKey) tCache[r.value.cacheKey] = r.value.map(v => v.clone()); tSim = 0; hist = []; return; }
     }
   }
 
@@ -3731,7 +3742,7 @@ function makeAdv(opt){
     <table class="kv"><tr><td>${S("Suelo de ruido (RMSE real; cota con Ĵ = J, sin filtro)","Noise floor (true RMSE; bound with Ĵ = J, no filter)")}</td><td id="x-floor"></td></tr><tr><td>${S("RMSE medido","Measured RMSE")}</td><td id="x-mrmse"></td></tr></table>` : ""}
     ${sliderHTML("x-act",S("ruido de actuación σ (mm/s; la mitad en °/s)","actuation noise σ (mm/s; half that in °/s)"),0,20,1,cfg.act)}
     <h2>${S("Control","Control")}</h2>
-    <div class="eq">u = α Ĵ<sub>sh</sub><sup>+</sup> e, &nbsp; e = s* − s, &nbsp; Ĵ<sub>sh</sub> = [ J<sub>sg</sub><sup>(1)</sup>J<sub>gh</sub><sup>(1)</sup> ⋯ J<sub>sg</sub><sup>(G)</sup>J<sub>gh</sub><sup>(G)</sup> ] ∈ ℝ<sup>${3*nS}×${m}</sup></div>
+    <div class="eq">u = α Ĵ<sub>sh</sub><sup>+</sup> e, &nbsp; e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>, &nbsp; Ĵ<sub>sh</sub> = [ J<sub>sg</sub><sup>(1)</sup>J<sub>gh</sub><sup>(1)</sup> ⋯ J<sub>sg</sub><sup>(G)</sup>J<sub>gh</sub><sup>(G)</sup> ] ∈ ℝ<sup>${3*nS}×${m}</sup></div>
     ${opt.intro ? "" : gainSliders()}
     <div class="note">${S("μ > 0 usa la inversa amortiguada Ĵ<sup>⊺</sup>(ĴĴ<sup>⊺</sup> + μ²I)<sup>−1</sup>, que acota los comandos en direcciones débiles (tutorial, parte II). Velocidad sim. = segundos simulados por segundo real.","μ > 0 uses the damped inverse Ĵ<sup>⊺</sup>(ĴĴ<sup>⊺</sup> + μ²I)<sup>−1</sup>, which bounds commands along weak directions (tutorial, Part II). Sim. speed = simulated seconds per real second.")}</div>
     <table class="kv"><tr><td>RMSE</td><td id="x-rmse" class="big"></td></tr><tr><td>${S("Tiempo simulado","Simulated time")}</td><td id="x-t"></td></tr></table>
@@ -3990,7 +4001,7 @@ mods.ex_triad = (function(){
 })();
 
 // ---------------------------------------------------------------------
-// 2 · From sets to lattices: 1D, 2D, 3D; E = Σ E_ℓ, forces = −(A ⊗ I) p
+// 2 · From sets to lattices: 1D, 2D, 3D; E = Σ E_ℓ = ½ pᵀA p with A = Ā ⊗ I₃, forces = −A p
 // ---------------------------------------------------------------------
 mods.ex_lattice = (function(){
   const M = { id: "ex_lattice", sub: 0 };
@@ -4041,14 +4052,14 @@ mods.ex_lattice = (function(){
     hl.visible = show; hlNodes.forEach(h => h.visible = show);
     if (show){ EX.setSegs(hl, [[P[s[0]], P[s[1]]], [P[s[1]], P[s[2]]]]); hlNodes.forEach((h, i) => h.position.copy(P[s[i]])); }
     if (M.sub === 3){
-      // forces of the whole lattice: f = −(A ⊗ I) p   (A is constant)
+      // forces of the whole lattice: f = −A p = −(Ā ⊗ I₃) p   (constant)
       const n = L.n; let E = 0;
       for (let q = 0; q < n; q++){ const f = new V(); for (let r = 0; r < n; r++) if (L.A[q][r]) f.addScaledVector(P[r], -L.A[q][r]); setArrow(arrows[q], P[q], f); E -= .5 * f.dot(P[q]); }
       if ($("ex-E2")) $("ex-E2").textContent = fmt(E, 4);
     }
   };
   M.toolbar = () => (M.sub === 3 ? `<button id="ex-rl">${S("Volver a la forma inicial","Back to the initial shape")}</button>` : "") + exResetBtn();
-  M.legend = () => `<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div>${M.sub < 3 ? `<div><span class="dot" style="background:#f59e0b"></span>${S("Un conjunto de tres nodos","One three-node set")}</div>` : `<div><span class="dot" style="background:#d62828"></span>${S("Fuerzas −(A ⊗ I)p","Forces −(A ⊗ I)p")}</div>`}`;
+  M.legend = () => `<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div>${M.sub < 3 ? `<div><span class="dot" style="background:#f59e0b"></span>${S("Un conjunto de tres nodos","One three-node set")}</div>` : `<div><span class="dot" style="background:#d62828"></span>${S("Fuerzas −A p","Forces −A p")}</div>`}`;
   M.hint = () => M.sub === 3 ? S("Arrastra cualquier nodo","Drag any node") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   const head = () => [["1D","una cadena","a chain"],["2D","una lámina","a sheet"],["3D","un volumen","a volume"]][Math.min(M.sub, 2)];
   M.panel = () => {
@@ -4064,12 +4075,12 @@ mods.ex_lattice = (function(){
     const A = L.A;
     return `<span class="stepk">${S("Parte 2","Part 2")} · 4/${NS}</span><h1>${M.title()}</h1>
       <h2>${S("La energía total y la matriz A","The total energy and the matrix A")}</h2>
-      <p>${S("La energía de todo el objeto es la suma de las de sus conjuntos. Cada conjunto ℓ toma sus tres nodos de p con una matriz de selección Q<sub>ℓ</sub>, así que:","The energy of the whole object is the sum of those of its sets. Each set ℓ picks its three nodes from p with a selection matrix Q<sub>ℓ</sub>, so:")}</p>
-      <div class="bigeq">E = Σ<sub>ℓ</sub> E<sub>ℓ</sub> = ½ p<sup>⊺</sup> (A ⊗ I<sub>3</sub>) p,&nbsp;&nbsp; A = Σ<sub>ℓ</sub> Q<sub>ℓ</sub><sup>⊺</sup> B Q<sub>ℓ</sub></div>
-      <p>${S("Para esta cadena de 6 nodos (4 conjuntos), A es:","For this 6-node chain (4 sets), A is:")}</p>
+      <p>${S("La energía de todo el objeto es la suma de las de sus conjuntos. Cada conjunto ℓ toma de p las coordenadas de sus tres nodos con una matriz de selección Q<sub>ℓ</sub> (9 × 3n), así que:","The energy of the whole object is the sum of those of its sets. Each set ℓ picks the coordinates of its three nodes from p with a selection matrix Q<sub>ℓ</sub> (9 × 3n), so:")}</p>
+      <div class="bigeq"><span class="eqline">E = Σ<sub>ℓ</sub> E<sub>ℓ</sub> = ½ p<sup>⊺</sup> A p,</span><span class="eqline">A = Σ<sub>ℓ</sub> Q<sub>ℓ</sub><sup>⊺</sup> (B ⊗ I<sub>3</sub>) Q<sub>ℓ</sub></span></div>
+      <p>${S("A (3n × 3n) trata igual x, y y z: A = Ā ⊗ I<sub>3</sub>, donde Ā (n × n) tiene un coeficiente por par de nodos, el mismo para las tres coordenadas. Para esta cadena de 6 nodos (4 conjuntos), Ā es:","A (3n × 3n) treats x, y and z alike: A = Ā ⊗ I<sub>3</sub>, where Ā (n × n) has one coefficient per pair of nodes, the same for all three coordinates. For this 6-node chain (4 sets), Ā is:")}</p>
       <div style="display:flex;justify-content:center">${EX.mat(A)}</div>
       <div class="callout green">${S("<b>A también es constante</b>: solo depende de qué nodos forman conjuntos (la topología), nunca de las posiciones. Y las fuerzas de todo el objeto son <b>lineales</b> en las posiciones:","<b>A is constant too</b>: it only depends on which nodes form sets (the topology), never on the positions. And the forces on the whole object are <b>linear</b> in the positions:")}</div>
-      <div class="bigeq">f = −∂E/∂p = −(A ⊗ I<sub>3</sub>) p</div>
+      <div class="bigeq">f = −∂E/∂p = −A p</div>
       <p>${S("Arrastra nodos: las flechas rojas son esas fuerzas. E =","Drag nodes: the red arrows are those forces. E =")} <b><span id="ex-E2"></span></b></p>`;
   };
   M.bind = () => { if ($("ex-rl")) $("ex-rl").onclick = () => build(); if ($("ex-reset")) $("ex-reset").onclick = () => { build(); exViewReset(M); }; };
@@ -4184,7 +4195,7 @@ mods.ex_part = (function(){
   M.legend = () => `<div><span class="dot" style="background:#a16207"></span>${S("Anclados (a)","Anchored (a)")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados (g)","Gripped (g)")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres (f)","Free (f)")}</div>`;
   M.hint = () => M.sub === 3 ? S("Haz clic en un nodo para cambiar su papel (libre → anclado → agarrado)","Click a node to change its role (free → anchored → gripped)") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   // what the ⊗ I₃ structure implies (also shown in part 4)
-  const exIsoNote = () => `<div class="callout yellow">${S("<b>Un detalle del modelo:</b> como A actúa igual en x, y y z (⊗ I<sub>3</sub>), cada nodo libre es una <b>media ponderada</b> de los restringidos con los <b>mismos pesos</b> en las tres direcciones. Si trasladas la pinza 1 cm, cada nodo libre se mueve la misma fracción de ese centímetro, sea el movimiento dentro del plano de la viga o fuera de él, y eso pasa con <b>cualquier</b> retícula: 2D o 3D, con los nodos que quieras en cada dirección (compruébalo en «En 3D»: mueve la pinza lo mismo en y que en z, con la retícula 2D o la 3D). Una tira real es muy distinta en las dos direcciones, pero con desplazamientos impuestos y sin otras cargas una viga elástica lineal toma casi la misma forma en ambas (la forma no depende de la rigidez). Las diferencias aparecen con la gravedad, con el pandeo (comprimida, una tira se va hacia su dirección débil) o con deformaciones grandes; el lazo de control absorbe ese desajuste.","<b>A detail of the model:</b> since A acts the same on x, y and z (⊗ I<sub>3</sub>), each free node is a <b>weighted average</b> of the constrained ones with the <b>same weights</b> in all three directions. If you translate the gripper by 1 cm, each free node moves the same fraction of that centimetre whether the motion is within the beam's plane or out of it, and that holds for <b>any</b> lattice: 2D or 3D, with as many nodes as you like in each direction (check it in “In 3D”: move the gripper by the same amount along y and along z, with the 2D or the 3D lattice). A real strip is very different in the two directions, but with imposed displacements and no other loads a linear elastic beam takes almost the same shape in both (the shape does not depend on the stiffness). The differences appear with gravity, with buckling (when compressed, a strip goes towards its weak direction) or with large deformations; the control loop absorbs that mismatch.")}</div>`;
+  const exIsoNote = () => `<div class="callout yellow">${S("<b>Un detalle del modelo:</b> como A = Ā ⊗ I<sub>3</sub> actúa igual en x, y y z, cada nodo libre es una <b>media ponderada</b> de los restringidos con los <b>mismos pesos</b> en las tres direcciones. Si trasladas la pinza 1 cm, cada nodo libre se mueve la misma fracción de ese centímetro, sea el movimiento dentro del plano de la viga o fuera de él, y eso pasa con <b>cualquier</b> retícula: 2D o 3D, con los nodos que quieras en cada dirección (compruébalo en «En 3D»: mueve la pinza lo mismo en y que en z, con la retícula 2D o la 3D). Una tira real es muy distinta en las dos direcciones, pero con desplazamientos impuestos y sin otras cargas una viga elástica lineal toma casi la misma forma en ambas (la forma no depende de la rigidez). Las diferencias aparecen con la gravedad, con el pandeo (comprimida, una tira se va hacia su dirección débil) o con deformaciones grandes; el lazo de control absorbe ese desajuste.","<b>A detail of the model:</b> since A = Ā ⊗ I<sub>3</sub> acts the same on x, y and z, each free node is a <b>weighted average</b> of the constrained ones with the <b>same weights</b> in all three directions. If you translate the gripper by 1 cm, each free node moves the same fraction of that centimetre whether the motion is within the beam's plane or out of it, and that holds for <b>any</b> lattice: 2D or 3D, with as many nodes as you like in each direction (check it in “In 3D”: move the gripper by the same amount along y and along z, with the 2D or the 3D lattice). A real strip is very different in the two directions, but with imposed displacements and no other loads a linear elastic beam takes almost the same shape in both (the shape does not depend on the stiffness). The differences appear with gravity, with buckling (when compressed, a strip goes towards its weak direction) or with large deformations; the control loop absorbs that mismatch.")}</div>`;
   const motionUI = () => {
     const seg = `<div class="row"><span class="seg"><button id="ex-m2" class="${st.mode === "2d" ? "on" : ""}">${S("En el plano","In the plane")}</button><button id="ex-m3" class="${st.mode === "3d" ? "on" : ""}">${S("En 3D","In 3D")}</button></span></div>`;
     if (st.mode === "2d") return seg + sliderHTML("ex-ty", S("subir / bajar la pinza","raise / lower the gripper"), -1, 1, .02, st.ty) + sliderHTML("ex-rz", S("girar la pinza (°)","rotate the gripper (°)"), -60, 60, 1, st.rz);
@@ -4194,8 +4205,8 @@ mods.ex_part = (function(){
                + exIsoNote();
   };
   const T = [
-    () => S(`<h2>Una viga</h2><p>Tomamos una viga sencilla (${BEAM.nz > 1 ? "retícula 3D de 9 × 3 × 3 nodos, con espesor" : "retícula 2D de 9 × 3 nodos"}; puedes cambiarla arriba, en «Retícula») con su energía E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. Para manipularla hay que decir <b>qué nodos están sujetos y cómo</b>. Vamos a repartir los nodos en tres grupos.</p>`,
-            `<h2>A beam</h2><p>We take a simple beam (${BEAM.nz > 1 ? "3D lattice of 9 × 3 × 3 nodes, with thickness" : "2D lattice of 9 × 3 nodes"}; you can change it above, under “Lattice”) with its energy E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. To manipulate it we must say <b>which nodes are held, and how</b>. We will split the nodes into three groups.</p>`),
+    () => S(`<h2>Una viga</h2><p>Tomamos una viga sencilla (${BEAM.nz > 1 ? "retícula 3D de 9 × 3 × 3 nodos, con espesor" : "retícula 2D de 9 × 3 nodos"}; puedes cambiarla arriba, en «Retícula») con su energía E = ½ p<sup>⊺</sup>A p. Para manipularla hay que decir <b>qué nodos están sujetos y cómo</b>. Vamos a repartir los nodos en tres grupos.</p>`,
+            `<h2>A beam</h2><p>We take a simple beam (${BEAM.nz > 1 ? "3D lattice of 9 × 3 × 3 nodes, with thickness" : "2D lattice of 9 × 3 nodes"}; you can change it above, under “Lattice”) with its energy E = ½ p<sup>⊺</sup>A p. To manipulate it we must say <b>which nodes are held, and how</b>. We will split the nodes into three groups.</p>`),
     () => S(`<h2>Nodos anclados (a)</h2><p>Los de la izquierda están <b>fijos al mundo</b> (una pared, una mesa, una mordaza): sus posiciones p<sub>a</sub> no cambian nunca.</p>`,
             `<h2>Anchored nodes (a)</h2><p>Those on the left are <b>fixed to the world</b> (a wall, a table, a clamp): their positions p<sub>a</sub> never change.</p>`),
     () => S(`<h2>Nodos agarrados (g)</h2><p>Los de la derecha los sujeta la <b>pinza</b> del robot: se mueven, pero de forma conocida, porque los movemos nosotros. Juntos, anclados y agarrados son los nodos <b>restringidos</b> c = a ∪ g.</p>`,
@@ -4208,18 +4219,18 @@ mods.ex_part = (function(){
       <p>Los nodos libres se colocan donde la energía es mínima. Separando A en bloques (f libres, c restringidos):</p>
       <div class="bigeq"><span class="eqline">∂E/∂p<sub>f</sub> = 0 &nbsp;⇒&nbsp; A<sub>ff</sub> p<sub>f</sub> + A<sub>fc</sub> p<sub>c</sub> = 0</span></div>
       <div class="bigeq"><span class="eqline">p<sub>f</sub> = J<sub>fc</sub> p<sub>c</sub></span><span class="eqline">J<sub>fc</sub> = −A<sub>ff</sub><sup>−1</sup> A<sub>fc</sub></span></div>
-      <p class="note">${S("En 3D cada coeficiente actúa igual en x, y, z: la matriz completa es J<sub>fc</sub> ⊗ I<sub>3</sub>.","In 3D each coefficient acts the same on x, y, z: the full matrix is J<sub>fc</sub> ⊗ I<sub>3</sub>.")}</p>
+      <p class="note">${S("Como A = Ā ⊗ I<sub>3</sub>, también J<sub>fc</sub> = J̄<sub>fc</sub> ⊗ I<sub>3</sub>, con J̄<sub>fc</sub> = −Ā<sub>ff</sub><sup>−1</sup>Ā<sub>fc</sub>: un coeficiente por par de nodos, igual en x, y, z. Lo que se muestra aquí es J̄<sub>fc</sub>.","Since A = Ā ⊗ I<sub>3</sub>, also J<sub>fc</sub> = J̄<sub>fc</sub> ⊗ I<sub>3</sub>, with J̄<sub>fc</sub> = −Ā<sub>ff</sub><sup>−1</sup>Ā<sub>fc</sub>: one coefficient per pair of nodes, the same in x, y, z. What is shown here is J̄<sub>fc</sub>.")}</p>
       <p>Mueve la pinza con los deslizadores: la viga entera se recoloca con una simple multiplicación. Puedes moverla solo en el plano de la viga o en las tres dimensiones: la fórmula es la misma.</p>
       ${motionUI()}
-      <div class="callout green"><b>J<sub>fc</sub> es constante</b>: como A, no depende de las posiciones. Es el resultado general: sirve para <b>cualquier</b> forma de mover los nodos restringidos, no solo para una pinza. Su tamaño aquí: ${BEAM.f.length} × ${BEAM.c.length} (×3 en 3D).</div>`,
+      <div class="callout green"><b>J<sub>fc</sub> es constante</b>: como A, no depende de las posiciones. Es el resultado general: sirve para <b>cualquier</b> forma de mover los nodos restringidos, no solo para una pinza. Su tamaño aquí: ${3*BEAM.f.length} × ${3*BEAM.c.length} (J̄<sub>fc</sub>: ${BEAM.f.length} × ${BEAM.c.length}).</div>`,
       `<h2>Where the free nodes end up</h2>
       <p>The free nodes settle where the energy is minimal. Splitting A into blocks (f free, c constrained):</p>
       <div class="bigeq"><span class="eqline">∂E/∂p<sub>f</sub> = 0 &nbsp;⇒&nbsp; A<sub>ff</sub> p<sub>f</sub> + A<sub>fc</sub> p<sub>c</sub> = 0</span></div>
       <div class="bigeq"><span class="eqline">p<sub>f</sub> = J<sub>fc</sub> p<sub>c</sub></span><span class="eqline">J<sub>fc</sub> = −A<sub>ff</sub><sup>−1</sup> A<sub>fc</sub></span></div>
-      <p class="note">${S("En 3D cada coeficiente actúa igual en x, y, z: la matriz completa es J<sub>fc</sub> ⊗ I<sub>3</sub>.","In 3D each coefficient acts the same on x, y, z: the full matrix is J<sub>fc</sub> ⊗ I<sub>3</sub>.")}</p>
+      <p class="note">${S("Como A = Ā ⊗ I<sub>3</sub>, también J<sub>fc</sub> = J̄<sub>fc</sub> ⊗ I<sub>3</sub>, con J̄<sub>fc</sub> = −Ā<sub>ff</sub><sup>−1</sup>Ā<sub>fc</sub>: un coeficiente por par de nodos, igual en x, y, z. Lo que se muestra aquí es J̄<sub>fc</sub>.","Since A = Ā ⊗ I<sub>3</sub>, also J<sub>fc</sub> = J̄<sub>fc</sub> ⊗ I<sub>3</sub>, with J̄<sub>fc</sub> = −Ā<sub>ff</sub><sup>−1</sup>Ā<sub>fc</sub>: one coefficient per pair of nodes, the same in x, y, z. What is shown here is J̄<sub>fc</sub>.")}</p>
       <p>Move the gripper with the sliders: the whole beam repositions itself with a simple multiplication. You can move it only in the beam's plane or in all three dimensions: the formula is the same.</p>
       ${motionUI()}
-      <div class="callout green"><b>J<sub>fc</sub> is constant</b>: like A, it does not depend on the positions. It is the general result: it holds for <b>any</b> way of moving the constrained nodes, not only for a gripper. Its size here: ${BEAM.f.length} × ${BEAM.c.length} (×3 in 3D).</div>`)
+      <div class="callout green"><b>J<sub>fc</sub> is constant</b>: like A, it does not depend on the positions. It is the general result: it holds for <b>any</b> way of moving the constrained nodes, not only for a gripper. Its size here: ${3*BEAM.f.length} × ${3*BEAM.c.length} (J̄<sub>fc</sub>: ${BEAM.f.length} × ${BEAM.c.length}).</div>`)
   ];
   M.panel = () => (exRelabel(), "") + `<span class="stepk">${S("Parte 3","Part 3")} · ${M.sub + 1}/${NS}</span><h1>${S("Partir los nodos","Partitioning the nodes")}</h1>${T[M.sub]()}`;
   M.bind = () => {
@@ -4252,7 +4263,7 @@ mods.ex_ctrl = (function(){
   M.group = () => S("Jacobianos","Jacobians");
   M.title = () => S("De J_fc al control: J_sg y J_sh","From J_fc to control: J_sg and J_sh");
   M.chip = () => S("J_sg, J_sh y control","J_sg, J_sh and control");
-  let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [] }, axes, arrows = [], tgt = [], frameLbl, sLbl = [];
+  let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [], tkind: "3d" }, axes, arrows = [], tgt = [], frameLbl, sLbl = [];
   M.init = function(){
     beamScene(M);
     axes = new THREE.AxesHelper(.5); axes.material.linewidth = 3; M.scene.add(axes);
@@ -4265,7 +4276,7 @@ mods.ex_ctrl = (function(){
   M.enter = () => { M.orbit.enabled = true; BEAM.solve(); if (ver !== BEAM_VER){ ver = BEAM_VER; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.run = false; st.hist = []; } if (!st.h || !BEAM.g.length) st.h = BEAM.hRest(); };
   M.exit = () => { M.orbit.enabled = false; st.run = false; };
   M.setSub = k => { M.sub = k; st.run = false; if (k < 3){ st.h = BEAM.hRest(); st.R.identity(); st.target = null; } renderUI(); };
-  // J_gh for each gripped node: ġ_i = v + ω × r_i = [I₃, −[r_i]×] (v, ω)
+  // J_gh for each gripped node: ṗ<sub>g</sub>_i = v + ω × r_i = [I₃, −[r_i]×] (v, ω)
   const skew = r => [[0,-r.z,r.y],[r.z,0,-r.x],[-r.y,r.x,0]];
   function Jsh(P){
     const sIdx = BEAM.servo.map(q => BEAM.f.indexOf(q)), gIdx = BEAM.g.map(q => BEAM.c.indexOf(q));
@@ -4275,9 +4286,13 @@ mods.ex_ctrl = (function(){
     return J;
   }
   const Pnow = () => BEAM.equil(BEAM.pc(st.h, st.R));
+  // random reachable target: the gripper goes to a random pose and the model settles. "3d": also out of the beam's plane
+  // (rotations about x and y up to ±35°, translation along z up to ±0.4); "2d": in the plane only
   function newTarget(){
-    const ang = (Math.random() - .5) * 1.0, t = new V((Math.random()-.5)*.5, (Math.random()-.5)*.8, (Math.random()-.5)*.4);
-    const R = new THREE.Quaternion().setFromEuler(new THREE.Euler((Math.random()-.5)*.4, (Math.random()-.5)*.4, ang));
+    const r = () => Math.random() - .5, is3 = st.tkind === "3d";
+    const t = new V(r()*.6, r()*.9, is3 ? r()*.8 : 0);
+    const R = new THREE.Quaternion().setFromEuler(new THREE.Euler(is3 ? r()*1.2 : 0, is3 ? r()*1.2 : 0, r()*1.0));
+    if (is3 && M.camera.position.distanceTo(M.cam0.p) < 1e-3) exViewReset(M, new V(2.6, 1.9, 3.6), new V(0, .2, 0));
     const P = BEAM.equil(BEAM.pc(BEAM.hRest().add(t), R)); st.target = BEAM.servo.map(q => P[q].clone()); st.hist = [];
   }
   M.tick = () => {
@@ -4296,7 +4311,7 @@ mods.ex_ctrl = (function(){
     const P = Pnow(), isS = new Set(BEAM.servo);
     beamDraw(M, P, q => isS.has(q) ? ROLECOL.s : ROLECOL[BEAM.role[q]], q => isS.has(q) ? 1.5 : 1);
     axes.visible = M.sub >= 1; axes.position.copy(st.h); axes.quaternion.copy(st.R); frameLbl.visible = M.sub >= 1; frameLbl.position.copy(st.h).add(new V(0, .75, 0));
-    // predicted velocities of the servoed nodes for the twist chosen with the sliders: ṡ = J_sh (v, ω)
+    // predicted velocities of the servoed nodes for the twist chosen with the sliders: ṗ<sub>s</sub> = J_sh (v, ω)
     const J = M.sub === 2 ? Jsh(P) : null, u = st.v.concat(st.w);
     arrows.forEach((a, k) => { if (!J || k >= BEAM.servo.length){ a.g.visible = false; return; }
       const vel = new V(...[0,1,2].map(c => J[3*k+c].reduce((s, x, j) => s + x*u[j], 0))); setArrow(a, P[BEAM.servo[k]], vel.multiplyScalar(.8)); });
@@ -4309,48 +4324,52 @@ mods.ex_ctrl = (function(){
   const twistSliders = () => ["v<sub>x</sub>","v<sub>y</sub>","v<sub>z</sub>","ω<sub>x</sub>","ω<sub>y</sub>","ω<sub>z</sub>"].map((l, i) => sliderHTML("ex-u" + i, l, -1, 1, .05, i < 3 ? st.v[i] : st.w[i-3])).join("");
   const T = [
     () => S(`<h2>Los nodos que queremos controlar (s)</h2>
-      <p>En una tarea de control no nos interesan todos los nodos: elegimos unos pocos nodos libres cuya posición queremos llevar a un objetivo, los <b>servocontrolados</b> s (negros). <b>Haz clic</b> en nodos libres para añadir o quitar.</p>
+      <p>En una tarea de control no nos interesan todos los nodos: elegimos unos pocos nodos libres cuya posición queremos llevar a un objetivo, los <b>servocontrolados</b> (conjunto s, negros), con posiciones p<sub>s</sub>. <b>Haz clic</b> en nodos libres para añadir o quitar.</p>
       <p>Como los anclados no se mueven, de J<sub>fc</sub> solo nos quedan las filas de s y las columnas de g:</p>
-      <div class="bigeq"><span class="eqline">ṡ = J<sub>sg</sub> ġ</span><span class="eqline">J<sub>sg</sub> = ${S("filas s y columnas g de","rows s and columns g of")} J<sub>fc</sub></span></div>
-      <p class="note">${S("De nuevo, en 3D: J<sub>sg</sub> ⊗ I<sub>3</sub>.","Again, in 3D: J<sub>sg</sub> ⊗ I<sub>3</sub>.")}</p>
+      <div class="bigeq"><span class="eqline">ṗ<sub>s</sub> = J<sub>sg</sub> ṗ<sub>g</sub></span><span class="eqline">J<sub>sg</sub> = ${S("filas s y columnas g de","rows s and columns g of")} J<sub>fc</sub></span></div>
+      <p class="note">${S("De nuevo, J<sub>sg</sub> = J̄<sub>sg</sub> ⊗ I<sub>3</sub>; aquí se muestra J̄<sub>sg</sub>.","Again, J<sub>sg</sub> = J̄<sub>sg</sub> ⊗ I<sub>3</sub>; what is shown here is J̄<sub>sg</sub>.")}</p>
       <div class="callout">${S(`${BEAM.servo.length} servocontrolados × ${BEAM.g.length} agarrados → J<sub>sg</sub> es ${3*BEAM.servo.length} × ${3*BEAM.g.length}.`, `${BEAM.servo.length} servoed × ${BEAM.g.length} gripped → J<sub>sg</sub> is ${3*BEAM.servo.length} × ${3*BEAM.g.length}.`)}</div>`,
       `<h2>The nodes we want to control (s)</h2>
-      <p>In a control task we do not care about every node: we pick a few free nodes whose positions we want to bring to a target, the <b>servoed</b> nodes s (black). <b>Click</b> free nodes to add or remove them.</p>
+      <p>In a control task we do not care about every node: we pick a few free nodes whose positions we want to bring to a target, the <b>servoed</b> nodes (set s, black), with positions p<sub>s</sub>. <b>Click</b> free nodes to add or remove them.</p>
       <p>Since the anchored nodes do not move, all we keep from J<sub>fc</sub> are the rows of s and the columns of g:</p>
-      <div class="bigeq"><span class="eqline">ṡ = J<sub>sg</sub> ġ</span><span class="eqline">J<sub>sg</sub> = ${S("filas s y columnas g de","rows s and columns g of")} J<sub>fc</sub></span></div>
-      <p class="note">${S("De nuevo, en 3D: J<sub>sg</sub> ⊗ I<sub>3</sub>.","Again, in 3D: J<sub>sg</sub> ⊗ I<sub>3</sub>.")}</p>
+      <div class="bigeq"><span class="eqline">ṗ<sub>s</sub> = J<sub>sg</sub> ṗ<sub>g</sub></span><span class="eqline">J<sub>sg</sub> = ${S("filas s y columnas g de","rows s and columns g of")} J<sub>fc</sub></span></div>
+      <p class="note">${S("De nuevo, J<sub>sg</sub> = J̄<sub>sg</sub> ⊗ I<sub>3</sub>; aquí se muestra J̄<sub>sg</sub>.","Again, J<sub>sg</sub> = J̄<sub>sg</sub> ⊗ I<sub>3</sub>; what is shown here is J̄<sub>sg</sub>.")}</p>
       <div class="callout">${BEAM.servo.length} servoed × ${BEAM.g.length} gripped → J<sub>sg</sub> is ${3*BEAM.servo.length} × ${3*BEAM.g.length}.</div>`),
     () => S(`<h2>La pinza es un sistema de referencia</h2>
       <p>El robot no mueve cada nodo agarrado por separado: mueve su <b>pinza</b>, un sistema de referencia cartesiano (h, R) unido rígidamente a los nodos agarrados (ejes rojo, verde y azul). Si la pinza se mueve con velocidad lineal v y angular ω, cada nodo agarrado, a distancia r<sub>i</sub> = p<sub>i</sub> − h, se mueve así:</p>
-      <div class="bigeq">ġ<sub>i</sub> = v + ω × r<sub>i</sub> = [ I<sub>3</sub> &nbsp; −[r<sub>i</sub>]<sub>×</sub> ] (v, ω)</div>
-      <p>Apilando todos los nodos agarrados: ġ = J<sub>gh</sub> (v, ω). J<sub>gh</sub> sí depende de la pose actual (de los r<sub>i</sub>), pero es una cuenta de geometría de sólido rígido, inmediata.</p>`,
+      <div class="bigeq">ṗ<sub>g,i</sub> = v + ω × r<sub>i</sub> = [ I<sub>3</sub> &nbsp; −[r<sub>i</sub>]<sub>×</sub> ] (v, ω)</div>
+      <p>Apilando todos los nodos agarrados: ṗ<sub>g</sub> = J<sub>gh</sub> (v, ω). J<sub>gh</sub> sí depende de la pose actual (de los r<sub>i</sub>), pero es una cuenta de geometría de sólido rígido, inmediata.</p>`,
       `<h2>The gripper is a reference frame</h2>
       <p>The robot does not move each gripped node separately: it moves its <b>gripper</b>, a Cartesian frame (h, R) rigidly attached to the gripped nodes (red, green and blue axes). If the gripper moves with linear velocity v and angular velocity ω, each gripped node, at distance r<sub>i</sub> = p<sub>i</sub> − h, moves like this:</p>
-      <div class="bigeq">ġ<sub>i</sub> = v + ω × r<sub>i</sub> = [ I<sub>3</sub> &nbsp; −[r<sub>i</sub>]<sub>×</sub> ] (v, ω)</div>
-      <p>Stacking all the gripped nodes: ġ = J<sub>gh</sub> (v, ω). J<sub>gh</sub> does depend on the current pose (on the r<sub>i</sub>), but it is plain rigid-body geometry, immediate to compute.</p>`),
+      <div class="bigeq">ṗ<sub>g,i</sub> = v + ω × r<sub>i</sub> = [ I<sub>3</sub> &nbsp; −[r<sub>i</sub>]<sub>×</sub> ] (v, ω)</div>
+      <p>Stacking all the gripped nodes: ṗ<sub>g</sub> = J<sub>gh</sub> (v, ω). J<sub>gh</sub> does depend on the current pose (on the r<sub>i</sub>), but it is plain rigid-body geometry, immediate to compute.</p>`),
     () => S(`<h2>El Jacobiano de la tarea: J<sub>sh</sub></h2>
       <p>Encadenando los dos pasos:</p>
-      <div class="bigeq" style="font-size:26px">ṡ = J<sub>sh</sub> (v, ω), &nbsp; J<sub>sh</sub> = J<sub>sg</sub> J<sub>gh</sub></div>
+      <div class="bigeq" style="font-size:26px">ṗ<sub>s</sub> = J<sub>sh</sub> (v, ω), &nbsp; J<sub>sh</sub> = J<sub>sg</sub> J<sub>gh</sub></div>
       <p>Dice cómo se mueven los nodos que nos importan cuando el robot mueve su pinza. Elige un movimiento de la pinza con los deslizadores: las flechas azules son las velocidades que predice J<sub>sh</sub> en los nodos servocontrolados.</p>
       ${twistSliders()}
       <div class="callout green">${S("Este es el Jacobiano que el artículo usa dentro de su <b>control predictivo (MPC)</b>. En los ejemplos que siguen se usa algo aún más sencillo, una ley proporcional (siguiente paso), y aun así funciona.","This is the Jacobian the paper uses inside its <b>model predictive control (MPC)</b>. The examples that follow use something even simpler, a proportional law (next step), and it still works.")}</div>`,
       `<h2>The task Jacobian: J<sub>sh</sub></h2>
       <p>Chaining both steps:</p>
-      <div class="bigeq" style="font-size:26px">ṡ = J<sub>sh</sub> (v, ω), &nbsp; J<sub>sh</sub> = J<sub>sg</sub> J<sub>gh</sub></div>
+      <div class="bigeq" style="font-size:26px">ṗ<sub>s</sub> = J<sub>sh</sub> (v, ω), &nbsp; J<sub>sh</sub> = J<sub>sg</sub> J<sub>gh</sub></div>
       <p>It tells how the nodes we care about move when the robot moves its gripper. Choose a gripper motion with the sliders: the blue arrows are the velocities J<sub>sh</sub> predicts at the servoed nodes.</p>
       ${twistSliders()}
       <div class="callout green">This is the Jacobian the paper uses inside its <b>model predictive control (MPC)</b>. The examples that follow use something even simpler, a proportional law (next step), and it still works.</div>`),
     () => S(`<h2>Cerrar el lazo: control proporcional</h2>
-      <p>Con un objetivo s* para los nodos servocontrolados, el error es e = s* − s. La ley más sencilla mueve la pinza en la dirección que, según J<sub>sh</sub>, reduce ese error:</p>
+      <p>Con un objetivo p<sub>s</sub><sup>*</sup> para las posiciones de los nodos servocontrolados, el error es e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>. La ley más sencilla mueve la pinza en la dirección que, según J<sub>sh</sub>, reduce ese error:</p>
       <div class="bigeq" style="font-size:24px">(v, ω) = α J<sub>sh</sub><sup>+</sup> e</div>
       <p>J<sup>+</sup> es la pseudoinversa (con amortiguamiento μ, J<sup>⊺</sup>(JJ<sup>⊺</sup> + μ²I)<sup>−1</sup>, para no dar órdenes enormes en direcciones casi imposibles). Pulsa <b>Nuevo objetivo</b> y luego <b>Controlar</b>.</p>
+      <div class="row"><span class="tlabel">${S("Objetivos","Targets")}</span> <span class="seg"><button id="ex-tk2" class="${st.tkind === "2d" ? "on" : ""}">${S("en el plano","in the plane")}</button><button id="ex-tk3" class="${st.tkind === "3d" ? "on" : ""}">${S("en 3D","in 3D")}</button></span></div>
+      <p class="note">${S("Cada objetivo se genera llevando la pinza a una pose aleatoria y dejando que el modelo se asiente, así que siempre es alcanzable. «En 3D» incluye giros de hasta ±35° fuera del plano de la viga y traslaciones perpendiculares a él: los nodos servocontrolados salen del plano aunque la retícula sea plana.","Each target is generated by sending the gripper to a random pose and letting the model settle, so it is always reachable. “In 3D” includes rotations of up to ±35° out of the beam's plane and translations perpendicular to it: the servoed nodes leave the plane even though the lattice is flat.")}</p>
       ${sliderHTML("ex-al", S("ganancia α","gain α"), .5, 6, .1, st.alpha)}${sliderHTML("ex-mu", S("amortiguamiento μ","damping μ"), 0, .2, .005, st.mu)}
       <table class="kv"><tr><td>${S("Error RMS de los nodos","Node RMS error")}</td><td id="ex-err">–</td></tr></table>
       <p>${S("Aquí el «objeto» es el propio modelo ASAP, así que converge siempre. En los ejemplos que vienen, el objeto se simula con otro modelo (ARAP, más realista) y los robots tienen su cinemática real: el modelo solo se parece al objeto, y por eso es interesante.","Here the “object” is the ASAP model itself, so it always converges. In the examples that follow, the object is simulated with another model (ARAP, more realistic) and the robots have their real kinematics: the model only resembles the object, which is what makes it interesting.")}</p>`,
       `<h2>Closing the loop: proportional control</h2>
-      <p>With a target s* for the servoed nodes, the error is e = s* − s. The simplest law moves the gripper in the direction that, according to J<sub>sh</sub>, reduces that error:</p>
+      <p>With a target p<sub>s</sub><sup>*</sup> for the positions of the servoed nodes, the error is e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>. The simplest law moves the gripper in the direction that, according to J<sub>sh</sub>, reduces that error:</p>
       <div class="bigeq" style="font-size:24px">(v, ω) = α J<sub>sh</sub><sup>+</sup> e</div>
       <p>J<sup>+</sup> is the pseudo-inverse (with damping μ, J<sup>⊺</sup>(JJ<sup>⊺</sup> + μ²I)<sup>−1</sup>, so as not to issue huge commands along almost impossible directions). Press <b>New target</b> and then <b>Control</b>.</p>
+      <div class="row"><span class="tlabel">${S("Objetivos","Targets")}</span> <span class="seg"><button id="ex-tk2" class="${st.tkind === "2d" ? "on" : ""}">${S("en el plano","in the plane")}</button><button id="ex-tk3" class="${st.tkind === "3d" ? "on" : ""}">${S("en 3D","in 3D")}</button></span></div>
+      <p class="note">${S("Cada objetivo se genera llevando la pinza a una pose aleatoria y dejando que el modelo se asiente, así que siempre es alcanzable. «En 3D» incluye giros de hasta ±35° fuera del plano de la viga y traslaciones perpendiculares a él: los nodos servocontrolados salen del plano aunque la retícula sea plana.","Each target is generated by sending the gripper to a random pose and letting the model settle, so it is always reachable. “In 3D” includes rotations of up to ±35° out of the beam's plane and translations perpendicular to it: the servoed nodes leave the plane even though the lattice is flat.")}</p>
       ${sliderHTML("ex-al", "gain α", .5, 6, .1, st.alpha)}${sliderHTML("ex-mu", "damping μ", 0, .2, .005, st.mu)}
       <table class="kv"><tr><td>Node RMS error</td><td id="ex-err">–</td></tr></table>
       <p>Here the “object” is the ASAP model itself, so it always converges. In the examples that follow, the object is simulated with another model (ARAP, more realistic) and the robots have their real kinematics: the model only resembles the object, which is what makes it interesting.</p>`)
@@ -4362,9 +4381,11 @@ mods.ex_ctrl = (function(){
     if ($("ex-mu")) $("ex-mu").oninput = () => { st.mu = +$("ex-mu").value; $("ex-mu-v").textContent = $("ex-mu").value; };
     if ($("ex-run")) $("ex-run").onclick = () => { if (!st.target) newTarget(); st.run = !st.run; renderUI(); };
     if ($("ex-tgt")) $("ex-tgt").onclick = () => { newTarget(); };
+    if ($("ex-tk2")) $("ex-tk2").onclick = () => { st.tkind = "2d"; renderUI(); };
+    if ($("ex-tk3")) $("ex-tk3").onclick = () => { st.tkind = "3d"; renderUI(); };
     if ($("ex-home")) $("ex-home").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); renderUI(); };
     // reset: gripper to rest, no target, twist sliders and gains to their initial values, and the view
-    if ($("ex-reset")) $("ex-reset").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.hist = []; st.v = [0, 0, 0]; st.w = [0, 0, 0]; st.alpha = 2; st.mu = .02;
+    if ($("ex-reset")) $("ex-reset").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.hist = []; st.v = [0, 0, 0]; st.w = [0, 0, 0]; st.alpha = 2; st.mu = .02; st.tkind = "3d";
       if (BEAM.nz > 1) exViewReset(M, new V(2.6, 1.9, 3.6), new V(0, .2, 0)); else exViewReset(M); renderUI(); };
   };
   return M;
@@ -4380,7 +4401,7 @@ const exHow = (seq) => `<div class="note">${seq ? S("Pulsa <b>▶</b> en la barr
 const exPath = () => `<p class="note">${S("Cada objetivo combina una deformación con un movimiento rígido (traslación y giro). Antes de aceptarlo se comprueba que cada brazo puede llegar de forma continua, sin saltos de configuración y con holgura respecto a sus límites articulares; si no, la parte rígida y después la deformación se reducen solas (con el Ned2, más pequeño, algunos objetivos salen más suaves). El controlador persigue el objetivo a lo largo de un camino de referencia corto (3 s) en lugar de todo el salto de golpe: con un salto grande el controlador puede dar un rodeo largo y llevar los brazos cerca de sus singularidades.","Each target combines a deformation with a rigid motion (translation and rotation). Before it is accepted the code checks that each arm can get there continuously, with no configuration jumps and with room left before its joint limits; if not, the rigid part and then the deformation shrink automatically (with the smaller Ned2 some targets come out gentler). The controller chases the target along a short reference path (3 s) instead of the whole jump at once: with a big jump the controller can take a long detour and bring the arms close to their singularities.")}</p>`;
 const exCtrl = api => `${api.errorHTML()}<h2>${S("Control","Control")}</h2>${api.gainSliders()}`;
 // perception: a camera {C} in front of the scene measures the servoed nodes; the control is computed in {C}
-const exCam = () => `<details class="adv" open><summary>${S("Percepción: la cámara {C}","Perception: the camera {C}")}</summary><p>${S("Una cámara RGB-D delante de la escena (dibujada con sus ejes {C}; el recuadro muestra lo que ve) mide los nodos servocontrolados. El controlador trabaja en el <b>marco de la cámara</b>: compara medidas y objetivos expresados en {C}, e<sub>C</sub> = s*<sub>C</sub> − s<sub>C</sub>, y usa Ĵ<sub>C</sub> = (I ⊗ R<sub>CW</sub><sup>⊺</sup>) Ĵ<sub>sh</sub>, porque la transformación cámara–robot {C}–{W} es conocida (calibración), igual que la unión rígida pinza–objeto (J<sub>gh</sub>). Los giros (v, ω) que se mandan a las pinzas siguen expresados en {W}.","An RGB-D camera in front of the scene (drawn with its axes {C}; the inset shows what it sees) measures the servoed nodes. The controller works in the <b>camera frame</b>: it compares measurements and targets expressed in {C}, e<sub>C</sub> = s*<sub>C</sub> − s<sub>C</sub>, and uses Ĵ<sub>C</sub> = (I ⊗ R<sub>CW</sub><sup>⊺</sup>) Ĵ<sub>sh</sub>, because the camera–robot transformation {C}–{W} is known (calibration), just like the rigid gripper–object link (J<sub>gh</sub>). The twists (v, ω) sent to the grippers are still expressed in {W}.")}</p>
+const exCam = () => `<details class="adv" open><summary>${S("Percepción: la cámara {C}","Perception: the camera {C}")}</summary><p>${S("Una cámara RGB-D delante de la escena (dibujada con sus ejes {C}; el recuadro muestra lo que ve) mide los nodos servocontrolados. El controlador trabaja en el <b>marco de la cámara</b>: compara medidas y objetivos expresados en {C}, e<sub>C</sub> = p<sub>s,C</sub><sup>*</sup> − p<sub>s,C</sub>, y usa Ĵ<sub>C</sub> = (I ⊗ R<sub>CW</sub><sup>⊺</sup>) Ĵ<sub>sh</sub>, porque la transformación cámara–robot {C}–{W} es conocida (calibración), igual que la unión rígida pinza–objeto (J<sub>gh</sub>). Los giros (v, ω) que se mandan a las pinzas siguen expresados en {W}.","An RGB-D camera in front of the scene (drawn with its axes {C}; the inset shows what it sees) measures the servoed nodes. The controller works in the <b>camera frame</b>: it compares measurements and targets expressed in {C}, e<sub>C</sub> = p<sub>s,C</sub><sup>*</sup> − p<sub>s,C</sub>, and uses Ĵ<sub>C</sub> = (I ⊗ R<sub>CW</sub><sup>⊺</sup>) Ĵ<sub>sh</sub>, because the camera–robot transformation {C}–{W} is known (calibration), just like the rigid gripper–object link (J<sub>gh</sub>). The twists (v, ω) sent to the grippers are still expressed in {W}.")}</p>
   <p class="note">${S("Con calibración exacta el resultado es el mismo que en {W}: cambiar de marco solo gira el error y las filas de Ĵ por la misma rotación. El ruido de imagen y profundidad y el error de calibración están en «Más ajustes» (empiezan a cero).","With exact calibration the result is the same as in {W}: changing frame only rotates the error and the rows of Ĵ by the same rotation. Image and depth noise and the calibration error are under “More settings” (they start at zero).")}</p></details>`;
 const CAMP = { sense: true, camFrame: true, px: 0, depth: 0 };
 const exGroup = () => S("Ejemplos","Examples");
@@ -4469,7 +4490,7 @@ mods.ex3 = makeAdv({ id: "ex3", chip: () => S("Ej. 3 · Cinta","Ex. 3 · Belt"),
 // averages of the gripped ones, and in a symmetric squeeze those contributions cancel: the model sees no gripper motion
 // that makes the ring taller, Ĵ e = 0, and the proportional law commands nothing
 let EX5S = "tb";   // servoed nodes in example 5: "tb" top and bottom only, "spread" spread over the ring (visible ones)
-mods.ex5 = makeAdv({ id: "ex5", chip: () => S("Ej. 5 · Un fallo","Ex. 5 · A failure"), robots: true, frames: true, group: exGroup, robotChoices: EXR, refTime: 3,
+mods.ex5 = makeAdv({ id: "ex5", chip: () => S("Ej. 5 · Fallo: modelo","Ex. 5 · Failure: model"), robots: true, frames: true, group: exGroup, robotChoices: EXR, refTime: 3,
   preset: { ...CAMP, obj: "ring", arms: 2, task: "script", robot: "ur5", skin: true, mu: .02, nServo: 6 },
   servoPick: L => {
     if (EX5S !== "tb") return [];                    // empty: the default choice (6 visible nodes spread over the ring)
@@ -4524,6 +4545,48 @@ mods.ex4 = makeAdv({ id: "ex4", chip: () => S("Ej. 4 · Tela y persona","Ex. 4 �
     if ($("ex4-n3")) $("ex4-n3").onclick = () => { if (EX4N !== 3){ EX4N = 3; api.repickServo(); } };
     if ($("ex4-c")) $("ex4-c").onclick = () => { EX4C = null; api.repickServo(); };
   } });
+
+// 6 · a failure at a bifurcation: a belt standing on its edge, compressed past its buckling load while asked to stay straight.
+// The straight shape is still an equilibrium but an unstable one; the linear ASAP model has no buckling and no sides to choose
+mods.ex6 = makeAdv({ id: "ex6", chip: () => S("Ej. 6 · Fallo: pandeo","Ex. 6 · Failure: buckling"), robots: true, frames: true, group: exGroup, robotChoices: EXR, refTime: 3, edge: true,
+  preset: { ...CAMP, obj: "belt3", arms: 2, task: "script", robot: "ur5", grav: 0, skin: true, mu: .05, nServo: 8 },
+  dims: { belt3: { n: [31, 5, 3], sp: [22, 20, 6] } }, camElev: .6, camDist: .8,
+  servoPick: L => { const k = L.nz - 1; return [6, 10, 15, 20, 24].map(i => L.at(i, L.ny - 1, k)).concat([8, 15, 22].map(i => L.at(i, 0, k))); },
+  title: () => S("Ejemplo 6 · Un fallo en una bifurcación: comprimir una cinta sin que pandee","Example 6 · A failure at a bifurcation: compressing a belt without letting it buckle"),
+  script: (() => {
+    const closer = (ctx, k, f) => { const g = ctx.grips[k], dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(), L = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest); return g.hRest.clone().addScaledVector(dir, f * L); };
+    return [
+      { label: () => S("Objetivo 1/3 · Recta, con los extremos un 1 % más juntos (por debajo del pandeo)","Target 1/3 · Straight, with the ends 1% closer (below buckling)"), goal: ctx => ctx.grips.map((g, k) => ({ h: closer(ctx, k, .005), R: new ctx.Q() })), shape: (x, c) => x.sub(c).multiply(new THREE.Vector3(.99, 1, 1)).add(c) },
+      { label: () => S("Objetivo 2/3 · Recta, con los extremos un 4 % más juntos (más allá del pandeo): aquí falla","Target 2/3 · Straight, with the ends 4% closer (past buckling): this is where it fails"), goal: ctx => ctx.grips.map((g, k) => ({ h: closer(ctx, k, .02), R: new ctx.Q() })), shape: (x, c) => x.sub(c).multiply(new THREE.Vector3(.96, 1, 1)).add(c) },
+      { label: () => S("Objetivo 3/3 · Volver a reposo","Target 3/3 · Back to rest"), goal: ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() })) }
+    ];
+  })(),
+  intro: api => `<p>${S("Un fallo en una <b>bifurcación</b>. La cinta del ejemplo 3, ahora <b>de canto</b> (su cara ancha, vertical, mira a la cámara) y sin gravedad. El objetivo es siempre la cinta <b>recta</b>, con los extremos algo más juntos. Con poca compresión (objetivo 1) el control converge. Con más (objetivo 2) la cinta supera su <b>carga de pandeo</b>: la forma recta sigue siendo un equilibrio, pero <b>inestable</b>, y cualquier imperfección la dobla hacia un lado o hacia el otro.","A failure at a <b>bifurcation</b>. The belt from example 3, now <b>on its edge</b> (its wide face, vertical, faces the camera) and without gravity. The target is always the belt <b>straight</b>, with its ends somewhat closer. With little compression (target 1) the control converges. With more (target 2) the belt goes past its <b>buckling load</b>: the straight shape is still an equilibrium, but an <b>unstable</b> one, and any imperfection bends it to one side or the other.")}</p>
+    <p>${S("Pulsa ▶ y luego «Nuevo objetivo»: el error baja, de pronto la cinta se dobla hacia un lado, el control reacciona, la empuja de vuelta y la pasa al otro lado, o la deja en S. El error oscila entre unos 25 y 60 mm y no converge. ¿Por qué? ASAP es <b>lineal</b>: para él, comprimir una cinta recta la deja recta, ninguna forma es inestable y no hay ningún lado que elegir. La ley proporcional solo reacciona cuando la cinta ya se ha doblado y, como el modelo no contiene la inestabilidad, no puede anticiparla ni sostener la forma recta.","Press ▶ and then “New target”: the error drops, then suddenly the belt bends to one side, the control reacts, pushes it back and over to the other side, or leaves it in an S. The error oscillates between about 25 and 60 mm and does not converge. Why? ASAP is <b>linear</b>: for it, compressing a straight belt leaves it straight, no shape is unstable and there is no side to choose. The proportional law only reacts once the belt has already bent and, since the model does not contain the instability, it can neither anticipate it nor hold the straight shape.")}</p>
+    <div class="callout yellow">${S("<b>Qué ilustra:</b> un modelo lineal no tiene bifurcaciones. Cerca de un pandeo, o de cualquier inestabilidad, deja de predecir lo que hace el objeto, y una ley proporcional no puede sostener una forma inestable. Haría falta un modelo que contenga la inestabilidad (y probablemente un control predictivo). En la práctica, conviene no pedir formas más allá del pandeo.","<b>What it shows:</b> a linear model has no bifurcations. Near buckling, or any instability, it stops predicting what the object does, and a proportional law cannot hold an unstable shape. That would need a model that contains the instability (and probably predictive control). In practice, it is wise not to ask for shapes beyond buckling.")}</div>
+    ${exRobotPick(api)}${exHow(true)}${exCtrl(api)}${exCam()}` });
+
+// 7 · a failure from too few inputs: 10 servoed nodes (30 coordinates) for 12 gripper inputs, and a target that two grippers
+// alone cannot make (it was made with a virtual third hand pushing the middle up). The controller stops at a compromise, and
+// which one depends on where it starts: local minima
+// example 7 script: a shape made with a virtual third hand pushing the middle up, then back to rest
+const EX7hand = L => { const nodes = []; for (let i = 13; i <= 17; i++) for (let j = 0; j < L.ny; j++) for (let k = 0; k < L.nz; k++){ const q = L.at(i, j, k); if (q >= 0 && L.role[q] === 0) nodes.push(q); } return { nodes, d: new THREE.Vector3(0, .12, 0) }; };
+const EX7rest = ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() }));
+const EX7S = [
+  { label: () => S("Objetivo 1/2 · Centro de la cinta 12 cm más alto (forma hecha con una tercera mano)","Target 1/2 · Middle of the belt 12 cm higher (shape made with a third hand)"), goal: EX7rest, finger: EX7hand },
+  { label: () => S("Objetivo 2/2 · Volver a reposo","Target 2/2 · Back to rest"), goal: EX7rest }
+];
+mods.ex7 = makeAdv({ id: "ex7", chip: () => S("Ej. 7 · Fallo: actuación","Ex. 7 · Failure: actuation"), robots: true, frames: true, group: exGroup, robotChoices: EXR, refTime: 3,
+  preset: { ...CAMP, obj: "belt3", arms: 2, task: "script", robot: "ur5", grav: .2, skin: true, mu: .05, nServo: 10 },
+  dims: { belt3: { n: [31, 5, 3], sp: [22, 20, 6] } }, camElev: .6, camDist: .8,
+  servoPick: L => { const k = L.nz - 1, I = [5, 10, 15, 20, 25]; return I.map(i => L.at(i, L.ny - 1, k)).concat(I.map(i => L.at(i, 0, k))); },
+  title: () => S("Ejemplo 7 · Un fallo por falta de actuación: muchos nodos, dos pinzas","Example 7 · A failure from too little actuation: many nodes, two grippers"),
+  script: EX7S,
+  intro: api => `<p>${S("Un fallo por <b>falta de actuación</b>. La cinta plana del ejemplo 3 con dos brazos, y <b>10 nodos servocontrolados</b> a lo largo de ella: 30 coordenadas que controlar con solo <b>12 entradas</b> (6 por pinza). El objetivo se ha generado con una <b>tercera mano</b> virtual que sube 12 cm el centro de la cinta: es una forma real de la cinta, pero dos pinzas solas no pueden producirla.","A failure from <b>too little actuation</b>. The flat belt from example 3 with two arms, and <b>10 servoed nodes</b> along it: 30 coordinates to control with only <b>12 inputs</b> (6 per gripper). The target was generated with a virtual <b>third hand</b> raising the middle of the belt by 12 cm: it is a real shape of the belt, but two grippers alone cannot make it.")}</p>
+    <p>${S("Pulsa ▶: el error baja y se <b>para</b> en unos 41 mm, con la cinta en un compromiso (extremos inclinados, una S suave). Ahí, según el modelo, ningún movimiento de las pinzas reduce más el error (Ĵ<sup>⊺</sup>e = 0), aunque e ≠ 0: el control ha llegado a un <b>mínimo</b> y se queda quieto. En general, con más coordenadas que entradas esos mínimos pueden depender de dónde se empieza (mínimos locales). En este ejemplo probamos varias poses de partida (en reposo, 15 cm más arriba, arqueada hacia arriba y hacia abajo) y todas acabaron en el mismo compromiso: aquí no hay mínimos locales, sino un único mejor ajuste que no es la forma pedida.","Press ▶: the error drops and <b>stops</b> at about 41 mm, with the belt in a compromise (tilted ends, a gentle S). There, according to the model, no gripper motion reduces the error any further (Ĵ<sup>⊺</sup>e = 0), even though e ≠ 0: the control has reached a <b>minimum</b> and stands still. In general, with more coordinates than inputs those minima can depend on where you start (local minima). In this example we tried several starting poses (at rest, 15 cm higher, arched up and arched down) and all ended at the same compromise: here there are no local minima, just a single best fit that is not the requested shape.")}</p>
+    <div class="callout yellow">${S("<b>Qué ilustra:</b> con más coordenadas servocontroladas que entradas, la mayoría de las formas no se pueden alcanzar exactamente, y la ley proporcional, que solo mira el error de ahora, se queda en el compromiso más cercano. Este fallo no es del modelo ASAP: pasaría con cualquier modelo. Lo que ayuda es pedir menos (menos nodos, o pesos para los que importan), dar más entradas (más pinzas) o buscar el compromiso mirando más lejos, como hace un MPC.","<b>What it shows:</b> with more servoed coordinates than inputs, most shapes cannot be reached exactly, and the proportional law, which only looks at the current error, settles at the nearest compromise. This failure is not ASAP's: it would happen with any model. What helps is asking for less (fewer nodes, or weights for the ones that matter), giving more inputs (more grippers) or searching for the compromise further ahead, as an MPC does.")}</div>
+    ${exRobotPick(api)}${exHow(true)}${exCtrl(api)}${exCam()}` });
+
 
 
 

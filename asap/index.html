@@ -4805,8 +4805,9 @@ function makeAdv(opt){
     // the cloth lies flat (lattice j along z); everything else stands in the x–y plane
     // cloth and belts lie flat: lattice j (width) along z and k (thickness) along y, so gravity acts across the thin direction
     // (a belt standing on its edge would buckle sideways either way: a bifurcation the controller cannot settle)
-    const flat = cloth || cfg.obj === "belt2" || cfg.obj === "belt3";
+    const flat = cloth || ((cfg.obj === "belt2" || cfg.obj === "belt3") && !opt.edge);
     if (flat && !cloth) y0 = Math.max(.05, (ROB ? .38 : .7));
+    if (opt.edge) y0 = ROB ? .38 : .7;
     ijkOf.forEach(([i,j,k], q) => { rest[3*q] = (i-(nx-1)/2)*dx; rest[3*q+1] = flat ? y0 + k*dz : y0 + j*dy; rest[3*q+2] = flat ? (j-(ny-1)/2)*dy : (k-(nz-1)/2)*dz; });
     objCenter = flat ? new V(0, y0 + (nz-1)*dz/2, 0) : new V(0, y0 + (ny-1)*dy/2, 0);
     at = (i,j,k) => (!Number.isInteger(i)||!Number.isInteger(j)||!Number.isInteger(k)||i<0||j<0||k<0||i>=nx||j>=ny||k>=nz) ? -1 : posIdx[ID(i,j,k)];
@@ -4914,7 +4915,7 @@ function makeAdv(opt){
 
   // ---------------- constraints: ASAP Jacobian + ARAP factorization + grippers ----------------
   function setup(){
-    visCache = null;
+    visCache = null; tCache = {};
     const G = ROB ? cfg.arms : cfg.G;
     const groups = [...Array(G)].map(() => []);
     const anchors = [];
@@ -5215,7 +5216,7 @@ function makeAdv(opt){
       return;
     }
     const Jp = LIN.pinv(J, 1e-9, cfg.mu);
-    const u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));     // u = α Ĵ⁺ e   (e = s* − s)
+    const u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));     // u = α Ĵ⁺ e   (e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>)
     grips.forEach((g, k) => {
       const v = new V(u[6*k], u[6*k+1], u[6*k+2]), w = new V(u[6*k+3], u[6*k+4], u[6*k+5]);
       if (v.length() > VMAX) v.setLength(VMAX); if (w.length() > WMAX) w.setLength(WMAX);
@@ -5275,7 +5276,7 @@ function makeAdv(opt){
     });
   }
   const TGT = { steps: 12, it: 5, max: 900, tol: 5e-8 };
-  let tgtJob = null, refSnaps = null, lastPP = null;
+  let tgtJob = null, refSnaps = null, lastPP = null, tCache = {};
   // optional reference path (opt.refTime seconds): the controller chases intermediate shapes s*(t) that end at the target,
   // instead of the whole jump at once — a large jump can make it take a long detour through the arms' singularities
   function refTarget(){
@@ -5292,7 +5293,13 @@ function makeAdv(opt){
     if (cfg.task === "script" && opt.script){
       const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion, reach: (k, h, R) => !ROB || reachPath(grips[k], h, R) };
       goal = opt.script[phase].goal(ctx);
-      if (goal && opt.script[phase].flip) goal.flip = true;
+      if (goal && opt.script[phase].flip) goal.flip = opt.script[phase].flip;
+      if (goal && opt.script[phase].finger) goal.finger = opt.script[phase].finger({ ijkOf, nx, ny, nz, at, role });
+      // shape: a target given directly as positions (not from the simulation), e.g. a straight belt compressed uniformly
+      if (opt.script[phase].shape){ const f = opt.script[phase].shape; target = servo.map(q => f(R3(q), objCenter.clone())); refSnaps = [servo.map(s => P3(p, s)), target]; tSim = 0; hist = []; return; }
+      const ck = opt.script[phase].cache;
+      if (ck && tCache[ck] && tCache[ck].length === servo.length){ target = tCache[ck].map(v => v.clone()); refSnaps = [servo.map(s => P3(p, s)), target]; tSim = 0; hist = []; return; }
+      if (goal && ck) goal.cache = ck;
     }
     if (!goal)
     for (let tries = 0; tries < 40 && !goal; tries++){
@@ -5321,21 +5328,25 @@ function makeAdv(opt){
     // flip: mirror the free nodes about the horizontal plane through the grippers and let the object settle there. If the
     // mirrored shape is also an equilibrium (a buckled strip snapped to the other side), that becomes the target
     if (goal.flip){
-      const yc = goal.reduce((a, g) => a + g.h.y, 0) / goal.length;
-      for (let q = 0; q < n; q++) if (role[q] === 0) pp[3*q+1] = 2*yc - pp[3*q+1];
+      const ax = goal.flip === "z" ? 2 : 1, key = ax === 2 ? "z" : "y", c0 = goal.reduce((a, g) => a + g.h[key], 0) / goal.length;   // plane through the grippers
+      for (let q = 0; q < n; q++) if (role[q] === 0) pp[3*q+ax] = 2*c0 - pp[3*q+ax];
       for (let q = 0; q < n; q++) qs[q] = [0, 0, 0, 1];
       snaps.length = 1;
     }
     refSnaps = snaps;
+    // finger: a virtual hand holds some free nodes displaced by d while the object settles (a shape the grippers alone cannot make)
+    const F = goal.finger, Fb = F ? F.nodes.map(q => P3(pp, q)) : null;
+    if (F) snaps.length = 1;
     let prev = pp.slice();
     for (let it = 0; it < TGT.max; it += 5){
       arapSolve(pp, qs, 5);
+      if (F) F.nodes.forEach((q, a) => { const x = Fb[a].clone().add(F.d); pp[3*q] = x.x; pp[3*q+1] = x.y; pp[3*q+2] = x.z; });
       let dmax = 0; for (let i = 0; i < pp.length; i++){ const dd = Math.abs(pp[i] - prev[i]); if (dd > dmax) dmax = dd; prev[i] = pp[i]; }
       if (dmax < TGT.tol) break;
       yield;
     }
     lastPP = pp;
-    const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin;
+    const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin; if (goal.cache) fin.cacheKey = goal.cache;
     return fin;
   }
   // advance the background target computation for at most `budget` ms
@@ -5344,7 +5355,7 @@ function makeAdv(opt){
     const t0 = performance.now();
     while (performance.now() - t0 < budget){
       const r = tgtJob.next();
-      if (r.done){ tgtJob = null; target = r.value; tSim = 0; hist = []; return; }
+      if (r.done){ tgtJob = null; target = r.value; if (r.value.cacheKey) tCache[r.value.cacheKey] = r.value.map(v => v.clone()); tSim = 0; hist = []; return; }
     }
   }
 
@@ -5910,7 +5921,7 @@ function makeAdv(opt){
     <table class="kv"><tr><td>${S("Suelo de ruido (RMSE real; cota con Ĵ = J, sin filtro)","Noise floor (true RMSE; bound with Ĵ = J, no filter)")}</td><td id="x-floor"></td></tr><tr><td>${S("RMSE medido","Measured RMSE")}</td><td id="x-mrmse"></td></tr></table>` : ""}
     ${sliderHTML("x-act",S("ruido de actuación σ (mm/s; la mitad en °/s)","actuation noise σ (mm/s; half that in °/s)"),0,20,1,cfg.act)}
     <h2>${S("Control","Control")}</h2>
-    <div class="eq">u = α Ĵ<sub>sh</sub><sup>+</sup> e, &nbsp; e = s* − s, &nbsp; Ĵ<sub>sh</sub> = [ J<sub>sg</sub><sup>(1)</sup>J<sub>gh</sub><sup>(1)</sup> ⋯ J<sub>sg</sub><sup>(G)</sup>J<sub>gh</sub><sup>(G)</sup> ] ∈ ℝ<sup>${3*nS}×${m}</sup></div>
+    <div class="eq">u = α Ĵ<sub>sh</sub><sup>+</sup> e, &nbsp; e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>, &nbsp; Ĵ<sub>sh</sub> = [ J<sub>sg</sub><sup>(1)</sup>J<sub>gh</sub><sup>(1)</sup> ⋯ J<sub>sg</sub><sup>(G)</sup>J<sub>gh</sub><sup>(G)</sup> ] ∈ ℝ<sup>${3*nS}×${m}</sup></div>
     ${opt.intro ? "" : gainSliders()}
     <div class="note">${S("μ > 0 usa la inversa amortiguada Ĵ<sup>⊺</sup>(ĴĴ<sup>⊺</sup> + μ²I)<sup>−1</sup>, que acota los comandos en direcciones débiles (tutorial, parte II). Velocidad sim. = segundos simulados por segundo real.","μ > 0 uses the damped inverse Ĵ<sup>⊺</sup>(ĴĴ<sup>⊺</sup> + μ²I)<sup>−1</sup>, which bounds commands along weak directions (tutorial, Part II). Sim. speed = simulated seconds per real second.")}</div>
     <table class="kv"><tr><td>RMSE</td><td id="x-rmse" class="big"></td></tr><tr><td>${S("Tiempo simulado","Simulated time")}</td><td id="x-t"></td></tr></table>
@@ -6137,7 +6148,7 @@ mods.theory = (function(){
     ${res && window.innerWidth < 760 ? `<div id="t-charts" style="margin:8px 0"></div>` : ""}
     <h2>${S("1 · El lazo de control","1 · The control loop")}</h2>
     <div class="note">${S("El vector de características s son las coordenadas de los nodos servocontrolados (n = 3·n<sub>s</sub>) y las entradas q son las poses de las pinzas (m = 6·G: velocidad lineal y angular de cada una). En régimen cuasiestático, cada pose de las pinzas determina una forma de equilibrio, y el Jacobiano de deformación relaciona velocidades:","The feature vector s holds the coordinates of the servoed nodes (n = 3·n<sub>s</sub>) and the inputs q are the gripper poses (m = 6·G: linear and angular velocity of each). In the quasi-static regime, each gripper pose determines an equilibrium shape, and the deformation Jacobian relates velocities:")}</div>
-    <div class="eq">ṡ = J(q) u, &nbsp; J = ∂s/∂q ∈ ℝ<sup>n×m</sup>, &nbsp; e = s* − s, &nbsp; u = α Ĵ<sup>+</sup> e</div>
+    <div class="eq">ṡ = J(q) u, &nbsp; J = ∂s/∂q ∈ ℝ<sup>n×m</sup>, &nbsp; e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>, &nbsp; u = α Ĵ<sup>+</sup> e</div>
     <div class="note">${S("El tutorial estima Ĵ a partir de datos; también admite estimaciones basadas en modelos (menciona expresamente los modelos ARAP). Aquí Ĵ = J<sub>sh</sub> viene del modelo ASAP: constante en J<sub>sg</sub> y con la cinemática exacta de la pinza en J<sub>gh</sub>. El objeto «real» es ARAP, así que J ≠ Ĵ: exactamente la situación del análisis con Jacobiano estimado.","The tutorial estimates Ĵ from data; it also allows model-based estimates (it explicitly mentions ARAP models). Here Ĵ = J<sub>sh</sub> comes from the ASAP model: constant in J<sub>sg</sub>, with the exact gripper kinematics in J<sub>gh</sub>. The “real” object is ARAP, so J ≠ Ĵ: exactly the estimated-Jacobian situation of the analysis.")}</div>
     <h2>${S("2 · Estabilidad local (parte I)","2 · Local stability (Part I)")}</h2>
     <div class="note">${S("Con el objetivo fijo, combinando las dos ecuaciones y usando la función de Lyapunov L = ½‖e‖²:","With a fixed target, combining both equations and using the Lyapunov function L = ½‖e‖²:")}</div>
