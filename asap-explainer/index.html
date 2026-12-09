@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ASAP – Jacobianos de deformación constantes</title>
-<meta name="claude:search" content="Guided step-by-step explainer of lattice-based constant deformation Jacobians (ASAP). Next/Previous navigation walks from the three-node set (optimal translation, rotation, scale, energy, forces) to lattices, node partitions, J_fc, J_sg, J_sh and proportional control, then four runnable robot examples with a simulated camera. Interactive bilingual (Spanish/English) 3D teaching app on lattice-based constant deformation Jacobians (ASAP energy) for shape control of deformable objects. Users drag nodes, follow a step-by-step SO(3) derivation, build and sculpt volumetric lattices, and run proportional shape servoing with one or several grippers or robot arms against an ARAP simulation. Extension tabs add preset shapes, saving lattices to file, UR5, ABB IRB 120 and Franka Panda arms, and a convergence-theory tab with singular values and closed-loop eigenvalues.">
+<meta name="claude:search" content="Guided step-by-step explainer of lattice-based constant deformation Jacobians (ASAP). Next/Previous navigation walks from the three-node set (optimal translation, rotation, scale, energy, forces) to lattices, node partitions, J_fc, J_sg, J_sh and proportional control, then five runnable robot examples with a simulated camera, the last one a failure case. Interactive bilingual (Spanish/English) 3D teaching app on lattice-based constant deformation Jacobians (ASAP energy) for shape control of deformable objects. Users drag nodes, follow a step-by-step SO(3) derivation, build and sculpt volumetric lattices, and run proportional shape servoing with one or several grippers or robot arms against an ARAP simulation. Extension tabs add preset shapes, saving lattices to file, UR5, ABB IRB 120 and Franka Panda arms, and a convergence-theory tab with singular values and closed-loop eigenvalues.">
 <style>
 :root{
   --ink:#1f2933; --muted:#667085; --line:#e2e6ea; --panel:#fbfcfd;
@@ -1709,7 +1709,7 @@ function sliderHTML(id, label, min, max, step, val, unit = ""){
 }
 const mods = {}; window.__mods = mods;
 let active = null;
-const TABS = ["ex_triad","ex_lattice","ex_part","ex_ctrl","ex1","ex2","ex3","ex4"];
+const TABS = ["ex_triad","ex_lattice","ex_part","ex_ctrl","ex1","ex2","ex3","ex4","ex5"];
 const GUIDED = true;     // guided explainer: steps with sub-steps and Previous / Next navigation
 
 const isNarrow = () => window.innerWidth <= 820 || window.innerHeight <= 520;   // short tab names
@@ -3059,7 +3059,7 @@ function makeAdv(opt){
     });
   }
   const TGT = { steps: 12, it: 5, max: 900, tol: 5e-8 };
-  let tgtJob = null, refSnaps = null;
+  let tgtJob = null, refSnaps = null, lastPP = null;
   // optional reference path (opt.refTime seconds): the controller chases intermediate shapes s*(t) that end at the target,
   // instead of the whole jump at once — a large jump can make it take a long detour through the arms' singularities
   function refTarget(){
@@ -3076,6 +3076,7 @@ function makeAdv(opt){
     if (cfg.task === "script" && opt.script){
       const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion, reach: (k, h, R) => !ROB || reachPath(grips[k], h, R) };
       goal = opt.script[phase].goal(ctx);
+      if (goal && opt.script[phase].flip) goal.flip = true;
     }
     if (!goal)
     for (let tries = 0; tries < 40 && !goal; tries++){
@@ -3101,6 +3102,14 @@ function makeAdv(opt){
       const poses = start.map((s0, k) => ({ h: s0.h.clone().lerp(goal[k].h, st/steps), R: s0.R.clone().slerp(goal[k].R, st/steps) }));
       placeAll(pp, poses); arapSolve(pp, qs, TGT.it); snaps.push(servo.map(s => P3(pp, s))); yield;
     }
+    // flip: mirror the free nodes about the horizontal plane through the grippers and let the object settle there. If the
+    // mirrored shape is also an equilibrium (a buckled strip snapped to the other side), that becomes the target
+    if (goal.flip){
+      const yc = goal.reduce((a, g) => a + g.h.y, 0) / goal.length;
+      for (let q = 0; q < n; q++) if (role[q] === 0) pp[3*q+1] = 2*yc - pp[3*q+1];
+      for (let q = 0; q < n; q++) qs[q] = [0, 0, 0, 1];
+      snaps.length = 1;
+    }
     refSnaps = snaps;
     let prev = pp.slice();
     for (let it = 0; it < TGT.max; it += 5){
@@ -3109,6 +3118,7 @@ function makeAdv(opt){
       if (dmax < TGT.tol) break;
       yield;
     }
+    lastPP = pp;
     const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin;
     return fin;
   }
@@ -3236,7 +3246,7 @@ function makeAdv(opt){
       for (let i = 0; i + 1 < F.length; i++){ const a = F[i], b = F[i+1], ab = b.clone().sub(a), t = Math.max(0, Math.min(1, x.clone().sub(a).dot(ab) / Math.max(1e-12, ab.lengthSq()))); const d = a.clone().addScaledVector(ab, t).distanceTo(x); if (d < best){ best = d; at = i; } } }
     return [+best.toFixed(3), at, F.length];
   });
-  M._opt = opt;
+  M._opt = opt; M._cfg = () => cfg;
   M._clear2 = (ex = .06) => robotViz.slice(0, grips.length).map((rv, k) => {
     if (!rv.mesh) return null; const g = grips[k]; rv.mesh.root.updateMatrixWorld(true);
     const X = []; for (let q = 0; q < n; q++) if (role[q] === 0){ const x = P3(p, q); if (x.distanceTo(g.h) > ex) X.push(x); }
@@ -4299,7 +4309,7 @@ mods.ex_ctrl = (function(){
 //  GUIDED EXPLAINER – runnable examples (same engine as the main app: ARAP object, real robot kinematics)
 // =====================================================================
 const EXR = ["ur5", "ned2", "irb120"];
-const exRobotPick = api => `<div style="margin:8px 0"><span class="tlabel">${S("Robot","Robot")}</span> <span class="seg">${EXR.map(r => `<button data-xrobot="${r}" class="${api.cfg.robot===r?"on":""}">${ROBOTS.MODELS[r].name}</button>`).join("")}</span></div>`;
+const exRobotPick = (api, list = EXR) => `<div style="margin:8px 0"><span class="tlabel">${S("Robot","Robot")}</span> <span class="seg">${list.map(r => `<button data-xrobot="${r}" class="${api.cfg.robot===r?"on":""}">${ROBOTS.MODELS[r].name}</button>`).join("")}</span></div>`;
 const exHow = (seq) => `<div class="note">${seq ? S("Pulsa <b>▶</b> en la barra superior para empezar. Cuando llegue, pulsa <b>Nuevo objetivo</b> para pasar al siguiente de la secuencia (parte de donde esté el objeto).","Press <b>▶</b> in the top bar to start. When it gets there, press <b>New target</b> to move on to the next one in the sequence (it starts from wherever the object is).")
   : S("Pulsa <b>▶</b> en la barra superior para empezar y <b>Nuevo objetivo</b> para otro.","Press <b>▶</b> in the top bar to start and <b>New target</b> for another one.")}</div>`;
 const exPath = () => `<p class="note">${S("Cada objetivo combina una deformación con un movimiento rígido (traslación y giro). Antes de aceptarlo se comprueba que cada brazo puede llegar de forma continua, sin saltos de configuración y con holgura respecto a sus límites articulares; si no, la parte rígida y después la deformación se reducen solas (con el Ned2, más pequeño, algunos objetivos salen más suaves). El controlador persigue el objetivo a lo largo de un camino de referencia corto (3 s) en lugar de todo el salto de golpe: con un salto grande el controlador puede dar un rodeo largo y llevar los brazos cerca de sus singularidades.","Each target combines a deformation with a rigid motion (translation and rotation). Before it is accepted the code checks that each arm can get there continuously, with no configuration jumps and with room left before its joint limits; if not, the rigid part and then the deformation shrink automatically (with the smaller Ned2 some targets come out gentler). The controller chases the target along a short reference path (3 s) instead of the whole jump at once: with a big jump the controller can take a long detour and bring the arms close to their singularities.")}</p>`;
@@ -4389,6 +4399,31 @@ mods.ex3 = makeAdv({ id: "ex3", chip: () => S("Ej. 3 · Cinta","Ex. 3 · Belt"),
     ${exRobotPick(api)}${exHow(true)}${exPath()}${exCtrl(api)}${exCam()}`,
   introBind: api => { const el = $("ex3-grav"); if (el){ el.oninput = () => { $("ex3-grav-v").textContent = el.value; api.setGrav(+el.value); }; el.onchange = () => { api.reset(); api.newTarget(); api.renderUI(); }; } } });
 
+let EX5C = .04;   // example 5: each end moves this fraction of the length towards the centre
+// 5 · a limitation: snap-through. A compressed belt buckles down; the same belt buckled UP (same gripper poses) is also an
+// equilibrium, but the constant ASAP model cannot see that the belt can snap from one side to the other
+mods.ex5 = makeAdv({ id: "ex5", chip: () => S("Ej. 5 · Un fallo","Ex. 5 · A failure"), robots: true, frames: true, group: exGroup, robotChoices: ["scara", "ur5"],
+  preset: { ...CAMP, obj: "belt3", arms: 2, task: "script", robot: "scara", grav: .1, skin: true, mu: .05, nServo: 8 },
+  dims: { belt3: { n: [31, 5, 3], sp: [22, 20, 6] } },
+  title: () => S("Ejemplo 5 · Una limitación: el salto de una cinta pandeada", "Example 5 · A limitation: snapping a buckled belt"),
+  camElev: .45, camDist: .8, refTime: 3,
+  servoPick: L => { const k = L.nz - 1; return [5, 10, 15, 20, 25].map(i => L.at(i, L.ny - 1, k)).concat([8, 15, 22].map(i => L.at(i, 0, k))); },
+  script: (() => {
+    const closer = (ctx, k, f) => { const g = ctx.grips[k], dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(), L = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest); return g.hRest.clone().addScaledVector(dir, f * L); };
+    const squeeze = ctx => ctx.grips.map((g, k) => ({ h: closer(ctx, k, EX5C), R: new ctx.Q() }));
+    return [
+      { label: () => S("Objetivo 1/3 · Comprimirla: acercar los extremos (pandea hacia abajo)","Target 1/3 · Compress it: bring the ends closer (it buckles downwards)"), goal: squeeze },
+      { label: () => S("Objetivo 2/3 · La misma cinta pandeada hacia ARRIBA (mismas pinzas): aquí falla","Target 2/3 · The same belt buckled UPWARDS (same grippers): this is where it fails"), goal: squeeze, flip: true },
+      { label: () => S("Objetivo 3/3 · Volver a reposo","Target 3/3 · Back to rest"), goal: ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() })) }
+    ];
+  })(),
+  intro: api => `<p>${S("Un ejemplo en el que el control <b>no converge</b>. La misma cinta del ejemplo 3, sujeta por los dos extremos, ahora por dos robots <b>SCARA</b>: pueden mover la pinza en x, y, z y girarla sobre la vertical, pero <b>no pueden inclinarla</b>. El primer objetivo <b>comprime</b> la cinta: los extremos se acercan y pandea hacia abajo (la gravedad decide el lado). El segundo objetivo es <b>la misma forma reflejada hacia arriba</b>, con las pinzas exactamente en la misma pose: es otro equilibrio de la cinta real (lo hemos calculado dejándola asentarse en él).","An example in which the control <b>does not converge</b>. The same belt as in example 3, held at both ends, now by two <b>SCARA</b> robots: they can move the gripper along x, y, z and turn it about the vertical, but they <b>cannot tilt it</b>. The first target <b>compresses</b> the belt: the ends come closer and it buckles downwards (gravity picks the side). The second target is <b>the same shape mirrored upwards</b>, with the grippers in exactly the same pose: it is another equilibrium of the real belt (computed by letting it settle there).")}</p>
+    <p>${S("Con el segundo objetivo el error baja rápido (los brazos suben la cinta) y se queda <b>atascado</b> en varios centímetros (unos 6 cm con la compresión inicial), con la cinta torcida en forma de S. Para el modelo ASAP cada nodo libre es una media ponderada fija de los agarrados, así que el error que queda, «darle la vuelta» a la curva, no lo produce ningún movimiento que estas pinzas puedan hacer, y nada en el modelo le dice que la cinta tiene otro equilibrio al que se puede saltar. La ley proporcional solo mira el error actual y no planifica la maniobra que haría falta.","With the second target the error drops quickly (the arms lift the belt) and then gets <b>stuck</b> at several centimetres (about 6 cm with the initial compression), with the belt bent into an S shape. For the ASAP model each free node is a fixed weighted average of the gripped ones, so the remaining error, “flipping” the curve, is not produced by any motion these grippers can make, and nothing in the model tells it that the belt has another equilibrium it could snap to. The proportional law only looks at the current error and does not plan the manoeuvre that would be needed.")}</p>
+    <p>${S("<b>Compara con UR5</b> (botón abajo): un brazo de 6 ejes sí puede inclinar las pinzas, y al reducir el error las inclina hacia arriba; eso hace que la cinta salte y el control converge. No es que el modelo «sepa» del salto: la dirección que propone pasa por él. Con otra cinta, otro objetivo u otros brazos podría no pasar.","<b>Compare with UR5</b> (button below): a 6-axis arm can tilt the grippers, and while reducing the error it tilts them upwards; that makes the belt snap and the control converges. It is not that the model “knows” about the snap: the direction it proposes happens to go through it. With another belt, another target or other arms it might not.")}</p>
+    <div class="callout yellow">${S("<b>Qué ilustra:</b> un Jacobiano constante es un modelo <b>local y de un solo equilibrio</b>: no representa el pandeo, la elección de lado ni los saltos entre equilibrios (biestabilidad). Con una ley proporcional eso puede acabar en un error que no baja. Un planificador, o un MPC con horizonte y un modelo que capture el salto, podría buscar la secuencia; una ley proporcional no.","<b>What it shows:</b> a constant Jacobian is a <b>local, single-equilibrium</b> model: it does not represent buckling, the choice of side or jumps between equilibria (bistability). With a proportional law that can end in an error that does not go down. A planner, or an MPC with a horizon and a model that captures the snap, could search for the sequence; a proportional law cannot.")}</div>
+    ${sliderHTML("ex5-c", S("compresión (% de la longitud)","compression (% of the length)"), 6, 14, 1, Math.round(EX5C*200))}
+    ${exRobotPick(api, ["scara", "ur5"])}${exHow(true)}${exCtrl(api)}${exCam()}`,
+  introBind: api => { const el = $("ex5-c"); if (el){ el.oninput = () => { $("ex5-c-v").textContent = el.value; }; el.onchange = () => { EX5C = +el.value / 200; api.reset(); api.newTarget(); api.renderUI(); }; } } });
 let EX4N = 1, EX4C = null;     // servoed nodes in example 4 (1 or 3) and the chosen (clicked) centre node
 // 4 · a large cloth held by a person (unmodelled disturbance) and a robot
 mods.ex4 = makeAdv({ id: "ex4", chip: () => S("Ej. 4 · Tela y persona","Ex. 4 · Cloth and person"), robots: true, person: true, group: exGroup, robotChoices: EXR,

@@ -5238,7 +5238,7 @@ function makeAdv(opt){
     });
   }
   const TGT = { steps: 12, it: 5, max: 900, tol: 5e-8 };
-  let tgtJob = null, refSnaps = null;
+  let tgtJob = null, refSnaps = null, lastPP = null;
   // optional reference path (opt.refTime seconds): the controller chases intermediate shapes s*(t) that end at the target,
   // instead of the whole jump at once — a large jump can make it take a long detour through the arms' singularities
   function refTarget(){
@@ -5255,6 +5255,7 @@ function makeAdv(opt){
     if (cfg.task === "script" && opt.script){
       const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion, reach: (k, h, R) => !ROB || reachPath(grips[k], h, R) };
       goal = opt.script[phase].goal(ctx);
+      if (goal && opt.script[phase].flip) goal.flip = true;
     }
     if (!goal)
     for (let tries = 0; tries < 40 && !goal; tries++){
@@ -5280,6 +5281,14 @@ function makeAdv(opt){
       const poses = start.map((s0, k) => ({ h: s0.h.clone().lerp(goal[k].h, st/steps), R: s0.R.clone().slerp(goal[k].R, st/steps) }));
       placeAll(pp, poses); arapSolve(pp, qs, TGT.it); snaps.push(servo.map(s => P3(pp, s))); yield;
     }
+    // flip: mirror the free nodes about the horizontal plane through the grippers and let the object settle there. If the
+    // mirrored shape is also an equilibrium (a buckled strip snapped to the other side), that becomes the target
+    if (goal.flip){
+      const yc = goal.reduce((a, g) => a + g.h.y, 0) / goal.length;
+      for (let q = 0; q < n; q++) if (role[q] === 0) pp[3*q+1] = 2*yc - pp[3*q+1];
+      for (let q = 0; q < n; q++) qs[q] = [0, 0, 0, 1];
+      snaps.length = 1;
+    }
     refSnaps = snaps;
     let prev = pp.slice();
     for (let it = 0; it < TGT.max; it += 5){
@@ -5288,6 +5297,7 @@ function makeAdv(opt){
       if (dmax < TGT.tol) break;
       yield;
     }
+    lastPP = pp;
     const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin;
     return fin;
   }
@@ -5415,7 +5425,7 @@ function makeAdv(opt){
       for (let i = 0; i + 1 < F.length; i++){ const a = F[i], b = F[i+1], ab = b.clone().sub(a), t = Math.max(0, Math.min(1, x.clone().sub(a).dot(ab) / Math.max(1e-12, ab.lengthSq()))); const d = a.clone().addScaledVector(ab, t).distanceTo(x); if (d < best){ best = d; at = i; } } }
     return [+best.toFixed(3), at, F.length];
   });
-  M._opt = opt;
+  M._opt = opt; M._cfg = () => cfg;
   M._clear2 = (ex = .06) => robotViz.slice(0, grips.length).map((rv, k) => {
     if (!rv.mesh) return null; const g = grips[k]; rv.mesh.root.updateMatrixWorld(true);
     const X = []; for (let q = 0; q < n; q++) if (role[q] === 0){ const x = P3(p, q); if (x.distanceTo(g.h) > ex) X.push(x); }
