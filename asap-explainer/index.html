@@ -4008,21 +4008,22 @@ mods.ex_lattice = (function(){
 })();
 
 // ---------------------------------------------------------------------
-// shared beam (parts 3 and 4): 2D lattice 9 × 3 in the x–y plane
+// shared beam (parts 3 and 4): 2D lattice 9 × 3 in the x–y plane, or 3D 9 × 3 × 3 (with thickness along z)
 // ---------------------------------------------------------------------
-const BEAM = (() => {
-  const nx = 9, ny = 3, d = .4, ID = (i, j) => i + nx*j, n = nx*ny;
-  const rest = []; for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) rest.push(new V((i-(nx-1)/2)*d, (j-(ny-1)/2)*d + .2, 0));
+function makeBeam(nz){
+  const nx = 9, ny = 3, d = .4, ID = (i, j, k = 0) => i + nx*(j + ny*k), n = nx*ny*nz;
+  const rest = []; for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) rest.push(new V((i-(nx-1)/2)*d, (j-(ny-1)/2)*d + .2, (k-(nz-1)/2)*d));
   const sets = [], E = [];
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++){
-    if (i+1 < nx) E.push([ID(i,j), ID(i+1,j)]); if (j+1 < ny) E.push([ID(i,j), ID(i,j+1)]);
-    if (i > 0 && i < nx-1) sets.push([ID(i-1,j), ID(i,j), ID(i+1,j)]); if (j > 0 && j < ny-1) sets.push([ID(i,j-1), ID(i,j), ID(i,j+1)]);
+  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++){
+    if (i+1 < nx) E.push([ID(i,j,k), ID(i+1,j,k)]); if (j+1 < ny) E.push([ID(i,j,k), ID(i,j+1,k)]); if (k+1 < nz) E.push([ID(i,j,k), ID(i,j,k+1)]);
+    if (i > 0 && i < nx-1) sets.push([ID(i-1,j,k), ID(i,j,k), ID(i+1,j,k)]); if (j > 0 && j < ny-1) sets.push([ID(i,j-1,k), ID(i,j,k), ID(i,j+1,k)]);
+    if (k > 0 && k < nz-1) sets.push([ID(i,j,k-1), ID(i,j,k), ID(i,j,k+1)]);
   }
   const A = [...Array(n)].map(() => new Array(n).fill(0));
   sets.forEach(s => s.forEach((r, a) => s.forEach((c, b) => { A[r][c] += Bm[a][b]; })));
   // roles: 'a' anchored, 'g' gripped, 'f' free; servo: subset of free nodes
-  const B = { nx, ny, d, n, rest, sets, E, A, ID, role: [], servo: [] };
-  B.defaults = () => { B.role = rest.map((_, q) => { const i = q % nx; return i <= 1 ? "a" : i >= nx - 2 ? "g" : "f"; }); B.servo = [ID(4,2), ID(6,0), ID(3,0)]; B.solve(); };
+  const B = { nx, ny, nz, d, n, rest, sets, E, A, ID, role: [], servo: [] };
+  B.defaults = () => { B.role = rest.map((_, q) => { const i = q % nx; return i <= 1 ? "a" : i >= nx - 2 ? "g" : "f"; }); const kf = nz - 1; B.servo = [ID(4,2,kf), ID(6,0,kf), ID(3,0,kf)]; B.solve(); };
   // J_fc = −A_ff⁻¹ A_fc (scalar matrices; the 3D version is J_fc ⊗ I₃)
   B.solve = () => {
     B.f = rest.map((_, q) => q).filter(q => B.role[q] === "f"); B.c = rest.map((_, q) => q).filter(q => B.role[q] !== "f");
@@ -4044,7 +4045,15 @@ const BEAM = (() => {
   B.pc = (h, R) => { const m = new Map(), h0 = B.hRest(); B.c.forEach(q => m.set(q, B.role[q] === "g" ? rest[q].clone().sub(h0).applyQuaternion(R).add(h) : rest[q].clone())); return m; };
   B.defaults();
   return B;
-})();
+}
+let BEAM = makeBeam(1), BEAM_VER = 0;
+const BEAM_SCENES = [];
+// switch between the flat (nz = 1) and the thick (nz = 3) lattice: rebuild the beam and the node spheres of every scene using it
+function setBeamDim(nz){
+  if (BEAM.nz === nz) return;
+  BEAM = makeBeam(nz); BEAM_VER++;
+  BEAM_SCENES.forEach(M => { M.nodes.forEach(s => M.scene.remove(s)); M.nodes = BEAM.rest.map(v => { const s = EX.sphere(M.scene, 0x8a9aab, .07); s.position.copy(v); return s; }); });
+}
 const ROLECOL = { a: 0xa16207, g: 0xc2187a, f: 0x2f9e44, s: 0x111111, n: 0x8a9aab };
 
 function beamScene(M){
@@ -4053,6 +4062,7 @@ function beamScene(M){
   { const gh = new THREE.GridHelper(8, 16, 0xe6e9ee, 0xf2f4f7); gh.position.y = -1; M.scene.add(gh); }
   M.nodes = BEAM.rest.map(v => { const s = EX.sphere(M.scene, 0x8a9aab, .07); s.position.copy(v); return s; });
   M.edges = EX.segs(M.scene, 0x8a9aab);
+  BEAM_SCENES.push(M);
   M.pick = e => {
     const r = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1, -((e.clientY-r.top)/r.height)*2+1), M.camera);
@@ -4100,20 +4110,23 @@ mods.ex_part = (function(){
     const cen = r => { const v = new V(); let c = 0; BEAM.role.forEach((x, q) => { if (x === r){ v.add(P[q]); c++; } }); return c ? v.multiplyScalar(1/c) : v; };
     ["a","g","f"].forEach((r, i) => { labels[i].visible = show[r]; labels[i].position.copy(cen(r)).add(new V(0, .55, 0)); });
   };
-  M.toolbar = () => M.sub === 3 ? `<button id="ex-def">${S("Volver a la partición inicial","Back to the initial partition")}</button>` : "";
+  M.toolbar = () => `<span class="tlabel">${S("Retícula","Lattice")}</span><div class="seg"><button id="ex-l2" class="${BEAM.nz === 1 ? "on" : ""}">2D · 9×3</button><button id="ex-l3" class="${BEAM.nz > 1 ? "on" : ""}">3D · 9×3×3</button></div>`
+    + (M.sub === 3 ? `<button id="ex-def">${S("Volver a la partición inicial","Back to the initial partition")}</button>` : "");
   M.legend = () => `<div><span class="dot" style="background:#a16207"></span>${S("Anclados (a)","Anchored (a)")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados (g)","Gripped (g)")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres (f)","Free (f)")}</div>`;
   M.hint = () => M.sub === 3 ? S("Haz clic en un nodo para cambiar su papel (libre → anclado → agarrado)","Click a node to change its role (free → anchored → gripped)") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
+  // what the ⊗ I₃ structure implies (also shown in part 4)
+  const exIsoNote = () => `<div class="callout yellow">${S("<b>Un detalle del modelo:</b> como A actúa igual en x, y y z (⊗ I<sub>3</sub>), cada nodo libre es una <b>media ponderada</b> de los restringidos con los <b>mismos pesos</b> en las tres direcciones. Si trasladas la pinza 1 cm, cada nodo libre se mueve la misma fracción de ese centímetro, sea el movimiento dentro del plano de la viga o fuera de él, y eso pasa con <b>cualquier</b> retícula: 2D o 3D, con los nodos que quieras en cada dirección (compruébalo en «En 3D»: mueve la pinza lo mismo en y que en z, con la retícula 2D o la 3D). Una tira real es muy distinta en las dos direcciones, pero con desplazamientos impuestos y sin otras cargas una viga elástica lineal toma casi la misma forma en ambas (la forma no depende de la rigidez). Las diferencias aparecen con la gravedad, con el pandeo (comprimida, una tira se va hacia su dirección débil) o con deformaciones grandes; el lazo de control absorbe ese desajuste.","<b>A detail of the model:</b> since A acts the same on x, y and z (⊗ I<sub>3</sub>), each free node is a <b>weighted average</b> of the constrained ones with the <b>same weights</b> in all three directions. If you translate the gripper by 1 cm, each free node moves the same fraction of that centimetre whether the motion is within the beam's plane or out of it, and that holds for <b>any</b> lattice: 2D or 3D, with as many nodes as you like in each direction (check it in “In 3D”: move the gripper by the same amount along y and along z, with the 2D or the 3D lattice). A real strip is very different in the two directions, but with imposed displacements and no other loads a linear elastic beam takes almost the same shape in both (the shape does not depend on the stiffness). The differences appear with gravity, with buckling (when compressed, a strip goes towards its weak direction) or with large deformations; the control loop absorbs that mismatch.")}</div>`;
   const motionUI = () => {
     const seg = `<div class="row"><span class="seg"><button id="ex-m2" class="${st.mode === "2d" ? "on" : ""}">${S("En el plano","In the plane")}</button><button id="ex-m3" class="${st.mode === "3d" ? "on" : ""}">${S("En 3D","In 3D")}</button></span></div>`;
     if (st.mode === "2d") return seg + sliderHTML("ex-ty", S("subir / bajar la pinza","raise / lower the gripper"), -1, 1, .02, st.ty) + sliderHTML("ex-rz", S("girar la pinza (°)","rotate the gripper (°)"), -60, 60, 1, st.rz);
     return seg + ["x","y","z"].map((a, i) => sliderHTML("ex-t" + i, S(`mover en ${a}`,`move along ${a}`), -1, 1, .02, st.t[i])).join("")
                + ["x","y","z"].map((a, i) => sliderHTML("ex-r" + i, S(`girar sobre ${a} (°)`,`rotate about ${a} (°)`), -60, 60, 1, st.r[i])).join("")
                + `<p class="note">${S("Los ejes dibujados son la pinza (rojo x, verde y, azul z); los giros se aplican en el orden x, y, z. Gira la vista para ver la viga salir del plano.","The axes drawn are the gripper (red x, green y, blue z); rotations are applied in the order x, y, z. Rotate the view to see the beam leave the plane.")}</p>`
-               + `<div class="callout yellow">${S("<b>Ojo con una retícula plana:</b> la energía ASAP es la misma en x, y y z (⊗ I<sub>3</sub>), así que la viga se resiste igual a doblarse <i>dentro</i> de su plano que <i>fuera</i> de él. Una tira real delgada se dobla mucho más fácil fuera del plano. Con una retícula 3D (con espesor) esa diferencia aparece sola, porque la geometría de la retícula la recoge.","<b>A note on a flat lattice:</b> the ASAP energy is the same along x, y and z (⊗ I<sub>3</sub>), so the beam resists bending <i>within</i> its plane exactly as much as <i>out</i> of it. A real thin strip bends far more easily out of plane. With a 3D lattice (with thickness) that difference appears by itself, because the lattice geometry captures it.")}</div>`;
+               + exIsoNote();
   };
   const T = [
-    () => S(`<h2>Una viga</h2><p>Tomamos una viga sencilla (retícula 2D de 9 × 3 nodos) con su energía E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. Para manipularla hay que decir <b>qué nodos están sujetos y cómo</b>. Vamos a repartir los nodos en tres grupos.</p>`,
-            `<h2>A beam</h2><p>We take a simple beam (2D lattice of 9 × 3 nodes) with its energy E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. To manipulate it we must say <b>which nodes are held, and how</b>. We will split the nodes into three groups.</p>`),
+    () => S(`<h2>Una viga</h2><p>Tomamos una viga sencilla (${BEAM.nz > 1 ? "retícula 3D de 9 × 3 × 3 nodos, con espesor" : "retícula 2D de 9 × 3 nodos"}; puedes cambiarla arriba, en «Retícula») con su energía E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. Para manipularla hay que decir <b>qué nodos están sujetos y cómo</b>. Vamos a repartir los nodos en tres grupos.</p>`,
+            `<h2>A beam</h2><p>We take a simple beam (${BEAM.nz > 1 ? "3D lattice of 9 × 3 × 3 nodes, with thickness" : "2D lattice of 9 × 3 nodes"}; you can change it above, under “Lattice”) with its energy E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. To manipulate it we must say <b>which nodes are held, and how</b>. We will split the nodes into three groups.</p>`),
     () => S(`<h2>Nodos anclados (a)</h2><p>Los de la izquierda están <b>fijos al mundo</b> (una pared, una mesa, una mordaza): sus posiciones p<sub>a</sub> no cambian nunca.</p>`,
             `<h2>Anchored nodes (a)</h2><p>Those on the left are <b>fixed to the world</b> (a wall, a table, a clamp): their positions p<sub>a</sub> never change.</p>`),
     () => S(`<h2>Nodos agarrados (g)</h2><p>Los de la derecha los sujeta la <b>pinza</b> del robot: se mueven, pero de forma conocida, porque los movemos nosotros. Juntos, anclados y agarrados son los nodos <b>restringidos</b> c = a ∪ g.</p>`,
@@ -4142,6 +4155,8 @@ mods.ex_part = (function(){
   M.panel = () => (exRelabel(), "") + `<span class="stepk">${S("Parte 3","Part 3")} · ${M.sub + 1}/${NS}</span><h1>${S("Partir los nodos","Partitioning the nodes")}</h1>${T[M.sub]()}`;
   M.bind = () => {
     if ($("ex-def")) $("ex-def").onclick = () => { BEAM.defaults(); renderUI(); };
+    if ($("ex-l2")) $("ex-l2").onclick = () => { setBeamDim(1); renderUI(); };
+    if ($("ex-l3")) $("ex-l3").onclick = () => { setBeamDim(3); M.camera.position.set(2.6, 1.9, 3.6); M.orbit.target.set(0, .2, 0); M.orbit.update(); renderUI(); };
     for (const [id, key, u] of [["ex-ty","ty",""],["ex-rz","rz","°"]]){ const el = $(id); if (el) el.oninput = () => { st[key] = +el.value; $(id + "-v").textContent = el.value + u; }; }
     for (let i = 0; i < 3; i++){
       const et = $("ex-t" + i); if (et) et.oninput = () => { st.t[i] = +et.value; $("ex-t" + i + "-v").textContent = et.value; };
@@ -4174,7 +4189,8 @@ mods.ex_ctrl = (function(){
     M.onPick = q => { if (M.sub !== 0 || BEAM.role[q] !== "f") return; const i = BEAM.servo.indexOf(q); if (i >= 0) BEAM.servo.splice(i, 1); else if (BEAM.servo.length < 8) BEAM.servo.push(q); renderUI(); };
     st.h = BEAM.hRest();
   };
-  M.enter = () => { M.orbit.enabled = true; BEAM.solve(); if (!st.h || !BEAM.g.length) st.h = BEAM.hRest(); };
+  let ver = -1;
+  M.enter = () => { M.orbit.enabled = true; BEAM.solve(); if (ver !== BEAM_VER){ ver = BEAM_VER; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.run = false; st.hist = []; } if (!st.h || !BEAM.g.length) st.h = BEAM.hRest(); };
   M.exit = () => { M.orbit.enabled = false; st.run = false; };
   M.setSub = k => { M.sub = k; st.run = false; if (k < 3){ st.h = BEAM.hRest(); st.R.identity(); st.target = null; } renderUI(); };
   // J_gh for each gripped node: ġ_i = v + ω × r_i = [I₃, −[r_i]×] (v, ω)
