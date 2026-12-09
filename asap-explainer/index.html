@@ -3375,45 +3375,53 @@ function makeAdv(opt){
   function personDraw(){
     if (!opt.person || !n) return;
     if (!person){
-      const skinM = new THREE.MeshStandardMaterial({ color: 0xe0b48a, roughness: .7 }), shirt = new THREE.MeshStandardMaterial({ color: 0x35506e, roughness: .8 }),
-            pants = new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: .8 }), shoes = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: .6 });
-      const cyl = (r1, r2, mat) => { const c = new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, 1, 18), mat); M.scene.add(c); return c; };   // r1 bottom, r2 top
-      const ball = (r, mat) => { const s = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 12), mat); M.scene.add(s); return s; };
+      // a plain mannequin in one soft material: a smooth lathed torso and capsule limbs (a cylinder with a ball of the same
+      // radius at each end), so the joints blend instead of showing separate parts
+      const mat = new THREE.MeshStandardMaterial({ color: 0x8f9cab, roughness: .6, metalness: 0 });
+      const add = m => { M.scene.add(m); return m; };
+      const ball = r => add(new THREE.Mesh(new THREE.SphereGeometry(r, 24, 16), mat));
+      const capsule = (r1, r2) => ({ c: add(new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, 1, 24, 1, true), mat)), a: ball(r1), b: ball(r2) });   // r1 at a, r2 at b
+      const prof = [[0, 0], [.11, .005], [.145, .05], [.15, .12], [.13, .24], [.135, .32], [.16, .42], [.175, .49], [.155, .535], [.08, .56], [0, .565]].map(([r, y]) => new THREE.Vector2(r, y));
       person = {
-        head: ball(.105, skinM), neck: cyl(.045, .045, skinM), torso: cyl(.135, .17, shirt), pelvis: ball(.14, pants), chest: ball(.165, shirt),
-        shL: ball(.06, shirt), shR: ball(.06, shirt),
-        upR: cyl(.05, .055, shirt), elR: ball(.05, shirt), foR: cyl(.038, .045, skinM), haR: ball(.048, skinM),
-        upL: cyl(.05, .055, shirt), elL: ball(.05, shirt), foL: cyl(.038, .045, skinM), haL: ball(.048, skinM),
-        thL: cyl(.065, .08, pants), knL: ball(.066, pants), shinL: cyl(.05, .065, pants), ftL: new THREE.Mesh(new THREE.BoxGeometry(.1, .06, .26), shoes),
-        thR: cyl(.065, .08, pants), knR: ball(.066, pants), shinR: cyl(.05, .065, pants), ftR: new THREE.Mesh(new THREE.BoxGeometry(.1, .06, .26), shoes)
+        torso: add(new THREE.Mesh(new THREE.LatheGeometry(prof, 32), mat)),
+        neck: capsule(.042, .04), head: ball(.1),
+        armR: [capsule(.048, .042), capsule(.04, .033)], handR: ball(.04),
+        armL: [capsule(.048, .042), capsule(.04, .033)], handL: ball(.04),
+        legR: [capsule(.072, .058), capsule(.055, .042)], footR: ball(.05),
+        legL: [capsule(.072, .058), capsule(.055, .042)], footL: ball(.05)
       };
-      M.scene.add(person.ftL); M.scene.add(person.ftR);
+      person.head.scale.set(.9, 1.15, 1);
     }
-    const P_ = person, seg = (c, a, b) => { c.position.copy(a).add(b).multiplyScalar(.5); c.quaternion.setFromUnitVectors(new V(0,1,0), b.clone().sub(a).normalize()); c.scale.set(1, a.distanceTo(b), 1); };
+    const P_ = person;
+    const capSet = (cp, a, b) => {
+      cp.c.position.copy(a).add(b).multiplyScalar(.5); cp.c.quaternion.setFromUnitVectors(new V(0,1,0), b.clone().sub(a).normalize()); cp.c.scale.set(1, Math.max(1e-4, a.distanceTo(b)), 1);
+      cp.a.position.copy(a); cp.b.position.copy(b);
+    };
     const A = M.ancPose(), hand = A.c;
     const out = new V(Math.sign(anc.c.x - objCenter.x) || -1, 0, 0), side = side0(out), fwd = out.clone().negate();
     const feet = new V(anc.c.x, 0, anc.c.z).addScaledVector(out, .32).addScaledVector(side, .19);   // stands just behind the held corner, holding it with the right hand
-    const hip = feet.clone().add(new V(0, .92, 0)), chest = feet.clone().add(new V(0, 1.3, 0)), neck0 = feet.clone().add(new V(0, 1.44, 0)), headC = feet.clone().add(new V(0, 1.6, 0));
-    seg(P_.torso, hip, chest); P_.pelvis.position.copy(hip); P_.chest.position.copy(chest); P_.chest.scale.set(1, .75, .7);
-    seg(P_.neck, chest.clone().add(new V(0, .08, 0)), headC.clone().add(new V(0, -.08, 0))); P_.head.position.copy(headC);
-    // legs: hip -> knee (slightly forward) -> ankle
-    for (const [s, th, kn, sh, ft] of [[1, P_.thL, P_.knL, P_.shinL, P_.ftL], [-1, P_.thR, P_.knR, P_.shinR, P_.ftR]]){
-      const h = hip.clone().addScaledVector(side, -.09*s), ank = feet.clone().addScaledVector(side, -.09*s).add(new V(0, .07, 0)), knee = h.clone().lerp(ank, .5).addScaledVector(fwd, .03);
-      seg(th, h, knee); kn.position.copy(knee); seg(sh, knee, ank);
-      ft.position.copy(ank).add(new V(0, -.035, 0)).addScaledVector(fwd, .06); ft.quaternion.setFromUnitVectors(new V(0,0,1), fwd);
+    const hip = feet.clone().add(new V(0, .9, 0)), headC = feet.clone().add(new V(0, 1.63, 0));
+    // torso: lathe profile from the pelvis (y = 0) to the base of the neck (y ≈ 0.56), flattened front to back
+    P_.torso.position.copy(hip).add(new V(0, -.06, 0)); P_.torso.quaternion.setFromUnitVectors(new V(0,0,1), fwd); P_.torso.scale.set(1, 1, .62);
+    capSet(P_.neck, hip.clone().add(new V(0, .48, 0)), headC.clone().add(new V(0, -.07, 0))); P_.head.position.copy(headC);
+    // legs: hip -> knee (slightly forward) -> ankle, and a flattened ball for the foot
+    for (const [sg, leg, foot] of [[1, P_.legL, P_.footL], [-1, P_.legR, P_.footR]]){
+      const h = hip.clone().addScaledVector(side, -.085*sg).add(new V(0, -.03, 0)), ank = feet.clone().addScaledVector(side, -.09*sg).add(new V(0, .075, 0));
+      const knee = h.clone().lerp(ank, .5).addScaledVector(fwd, .025);
+      capSet(leg[0], h, knee); capSet(leg[1], knee, ank);
+      foot.position.copy(ank).add(new V(0, -.04, 0)).addScaledVector(fwd, .05); foot.scale.set(1, .6, 2); foot.quaternion.setFromUnitVectors(new V(0,0,1), fwd);
     }
-    // arms: two links (0.30 + 0.30 m); the right hand holds the cloth, the left one hangs relaxed
-    const shR = chest.clone().addScaledVector(side, -.2).add(new V(0, .07, 0)), shL = chest.clone().addScaledVector(side, .2).add(new V(0, .07, 0));
-    P_.shR.position.copy(shR); P_.shL.position.copy(shL);
-    const arm = (sh, target, up, el, fo, ha) => {
-      const L1 = .3, L2 = .3, dv = target.clone().sub(sh), dd = Math.min(dv.length(), L1 + L2 - 1e-3), u = dv.clone().normalize();
+    // arms: two links (0.29 + 0.29 m); the right hand holds the cloth, the left one hangs relaxed
+    const shY = new V(0, .44, 0), shR = hip.clone().add(shY).addScaledVector(side, -.17), shL = hip.clone().add(shY).addScaledVector(side, .17);
+    const arm = (sh, target, links, ha) => {
+      const L1 = .29, L2 = .29, dv = target.clone().sub(sh), dd = Math.min(dv.length(), L1 + L2 - 1e-3), u = dv.clone().normalize();
       const a = (L1*L1 - L2*L2 + dd*dd) / (2*dd), hgt = Math.sqrt(Math.max(0, L1*L1 - a*a));
       let bend = new V(0,-1,0).addScaledVector(u, -new V(0,-1,0).dot(u)); if (bend.length() < 1e-6) bend = out.clone(); bend.normalize();
       const elbow = sh.clone().addScaledVector(u, a).addScaledVector(bend, hgt), hp = sh.clone().addScaledVector(u, dd);
-      seg(up, sh, elbow); el.position.copy(elbow); seg(fo, elbow, hp); ha.position.copy(hp);
+      capSet(links[0], sh, elbow); capSet(links[1], elbow, hp); ha.position.copy(hp);
     };
-    arm(shR, hand, P_.upR, P_.elR, P_.foR, P_.haR);
-    arm(shL, shL.clone().add(new V(0, -.56, 0)).addScaledVector(fwd, .06).addScaledVector(side, .04), P_.upL, P_.elL, P_.foL, P_.haL);
+    arm(shR, hand, P_.armR, P_.handR);
+    arm(shL, shL.clone().add(new V(0, -.55, 0)).addScaledVector(fwd, .05).addScaledVector(side, .05), P_.armL, P_.handL);
   }
   function draw(){
     if (!p) return;
