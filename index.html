@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demos interactivas · Miguel Aranda</title>
+<meta name="description" content="Aplicaciones interactivas para docencia en robótica y control · Interactive teaching apps for robotics and control.">
+<style>
+:root{--bg:#f7f8fa;--ink:#1f2933;--mute:#667085;--line:#e4e7ec;--accent:#2f5d8a;--card:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#11161d;--ink:#e6e9ee;--mute:#98a2b3;--line:#2a323d;--accent:#7fb0e0;--card:#18202a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:clamp(24px,5vw,56px) 18px}
+header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.1;margin:0 0 8px}
+.sub{color:var(--mute);margin:0;max-width:60ch}
+.lang{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.lang button{border:0;background:var(--card);color:var(--ink);padding:8px 14px;font:inherit;cursor:pointer;min-height:40px}
+.lang button.on{background:var(--accent);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:16px;margin-top:32px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.card h2{font-size:19px;margin:0}
+.card p{margin:0;color:var(--mute);font-size:15px}
+.tags{display:flex;flex-wrap:wrap;gap:6px}
+.tags span{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--mute)}
+.card a.go{margin-top:auto;align-self:flex-start;background:var(--accent);color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;font-weight:600}
+.card.soon{opacity:.6}
+footer{margin-top:40px;color:var(--mute);font-size:14px}
+footer a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1 data-es="Demos interactivas" data-en="Interactive demos">Demos interactivas</h1>
+      <p class="sub" data-es="Aplicaciones para docencia e investigación en robótica y control. Funcionan en el navegador, también en el móvil, sin instalar nada." data-en="Apps for teaching and research in robotics and control. They run in the browser, phones included, with nothing to install.">Aplicaciones para docencia e investigación en robótica y control. Funcionan en el navegador, también en el móvil, sin instalar nada.</p>
+    </div>
+    <div class="lang"><button id="es" class="on">ES</button><button id="en">EN</button></div>
+  </header>
+
+  <div class="grid">
+    <article class="card">
+      <h2 data-es="Jacobianos de deformación: explicación guiada" data-en="Deformation Jacobians: guided explainer">Jacobianos de deformación: explicación guiada</h2>
+      <p data-es="Para empezar: paso a paso, con botones de siguiente, del conjunto de tres nodos al Jacobiano de la tarea, y cuatro ejemplos con robots." data-en="Start here: step by step, with Next buttons, from the three-node set to the task Jacobian, plus four robot examples.">Para empezar: paso a paso, con botones de siguiente, del conjunto de tres nodos al Jacobiano de la tarea, y cuatro ejemplos con robots.</p>
+      <div class="tags"><span data-es="introducción" data-en="introduction">introducción</span><span data-es="guiado" data-en="guided">guiado</span></div>
+      <a class="go" href="asap-explainer/" data-es="Abrir explicación" data-en="Open explainer">Abrir explicación</a>
+    </article>
+    <article class="card">
+      <h2 data-es="Jacobianos de deformación constantes (ASAP)" data-en="Constant deformation Jacobians (ASAP)">Jacobianos de deformación constantes (ASAP)</h2>
+      <p data-es="Del conjunto de tres nodos a retículas 3D; control de forma con varias pinzas y siete robots, una cámara simulada con ruido, tela con gravedad y teoría de convergencia." data-en="From the three-node set to 3D lattices; shape control with several grippers and seven robots, a simulated noisy camera, cloth with gravity and convergence theory.">Del conjunto de tres nodos a retículas 3D; control de forma con varias pinzas y siete robots, una cámara simulada con ruido, tela con gravedad y teoría de convergencia.</p>
+      <div class="tags"><span>CDC 2026</span><span data-es="objetos deformables" data-en="deformable objects">objetos deformables</span><span>3D</span></div>
+      <a class="go" href="asap/" data-es="Abrir demo" data-en="Open demo">Abrir demo</a>
+    </article>
+    <article class="card soon">
+      <h2 data-es="Construcción de robots con Denavit–Hartenberg" data-en="Building robots with Denavit–Hartenberg">Construcción de robots con Denavit–Hartenberg</h2>
+      <p data-es="Próximamente." data-en="Coming soon.">Próximamente.</p>
+      <div class="tags"><span>DH</span><span data-es="cinemática" data-en="kinematics">cinemática</span></div>
+    </article>
+  </div>
+
+  <footer>Miguel Aranda · I3A, Universidad de Zaragoza · <a href="https://github.com/migaracal" data-es="Publicaciones y código" data-en="Publications and code">Publicaciones y código</a></footer>
+</main>
+<script>
+{
+  const set = l => {
+    document.documentElement.lang = l;
+    document.querySelectorAll("[data-es]").forEach(e => e.textContent = e.dataset[l]);
+    document.getElementById("es").classList.toggle("on", l === "es");
+    document.getElementById("en").classList.toggle("on", l === "en");
+    try { localStorage.setItem("demos-lang", l); } catch (e) {}
+  };
+  document.getElementById("es").onclick = () => set("es");
+  document.getElementById("en").onclick = () => set("en");
+  let l = null; try { l = localStorage.getItem("demos-lang"); } catch (e) {}
+  set(l || ((navigator.language || "es").startsWith("es") ? "es" : "en"));
+}
+</script>
+</body>
+</html>
