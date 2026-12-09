@@ -4077,9 +4077,11 @@ mods.ex_part = (function(){
   M.group = () => S("Jacobianos","Jacobians");
   M.title = () => S("Partir los nodos: J_fc","Partitioning the nodes: J_fc");
   M.chip = () => S("Partición · J_fc","Partition · J_fc");
-  let st = { ty: 0, rz: 0 }, labels = [];
+  // gripper motion: "2d" = raise/lower + rotate in the beam's plane; "3d" = full translation (x, y, z) and rotation (about x, y, z)
+  let st = { mode: "2d", ty: 0, rz: 0, t: [0, 0, 0], r: [0, 0, 0] }, labels = [], axes;
   M.init = function(){
     beamScene(M);
+    axes = new THREE.AxesHelper(.45); M.scene.add(axes);
     labels = ["a","g","f"].map(k => exLabel(M.scene, () => k === "a" ? S("anclados (a)","anchored (a)") : k === "g" ? S("agarrados (g)","gripped (g)") : S("libres (f)","free (f)"), "#" + ROLECOL[k].toString(16).padStart(6,"0"), .3));
     M.onPick = q => { if (M.sub !== 3) return; const r = BEAM.role[q]; BEAM.role[q] = r === "f" ? "a" : r === "a" ? "g" : "f"; BEAM.solve(); if (!BEAM.ok) toast(S("Con esa elección A<sub>ff</sub> es singular (hay nodos libres sin nada que los sujete). Cambia algún nodo.","With that choice A<sub>ff</sub> is singular (some free nodes are held by nothing). Change some node."), 4000); renderUI(); };
   };
@@ -4087,8 +4089,11 @@ mods.ex_part = (function(){
   M.exit = () => { M.orbit.enabled = false; };
   M.setSub = k => { M.sub = k; renderUI(); };
   M.tick = () => {
-    const k = M.sub, R = new THREE.Quaternion().setFromAxisAngle(new V(0,0,1), THREE.MathUtils.degToRad(st.rz));
-    const h = BEAM.hRest().add(new V(0, st.ty, 0));
+    const k = M.sub, d2r = THREE.MathUtils.degToRad, is3 = st.mode === "3d";
+    const R = is3 ? new THREE.Quaternion().setFromEuler(new THREE.Euler(d2r(st.r[0]), d2r(st.r[1]), d2r(st.r[2]), "XYZ"))
+                  : new THREE.Quaternion().setFromAxisAngle(new V(0,0,1), d2r(st.rz));
+    const h = BEAM.hRest().add(is3 ? new V(...st.t) : new V(0, st.ty, 0));
+    axes.visible = k >= 4 && is3; axes.position.copy(h); axes.quaternion.copy(R);
     const P = k >= 4 ? BEAM.equil(BEAM.pc(h, R)) : BEAM.rest;
     const show = { a: k >= 1, g: k >= 2, f: k >= 3 };
     beamDraw(M, P, q => show[BEAM.role[q]] ? ROLECOL[BEAM.role[q]] : ROLECOL.n);
@@ -4098,6 +4103,14 @@ mods.ex_part = (function(){
   M.toolbar = () => M.sub === 3 ? `<button id="ex-def">${S("Volver a la partición inicial","Back to the initial partition")}</button>` : "";
   M.legend = () => `<div><span class="dot" style="background:#a16207"></span>${S("Anclados (a)","Anchored (a)")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados (g)","Gripped (g)")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres (f)","Free (f)")}</div>`;
   M.hint = () => M.sub === 3 ? S("Haz clic en un nodo para cambiar su papel (libre → anclado → agarrado)","Click a node to change its role (free → anchored → gripped)") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
+  const motionUI = () => {
+    const seg = `<div class="row"><span class="seg"><button id="ex-m2" class="${st.mode === "2d" ? "on" : ""}">${S("En el plano","In the plane")}</button><button id="ex-m3" class="${st.mode === "3d" ? "on" : ""}">${S("En 3D","In 3D")}</button></span></div>`;
+    if (st.mode === "2d") return seg + sliderHTML("ex-ty", S("subir / bajar la pinza","raise / lower the gripper"), -1, 1, .02, st.ty) + sliderHTML("ex-rz", S("girar la pinza (°)","rotate the gripper (°)"), -60, 60, 1, st.rz);
+    return seg + ["x","y","z"].map((a, i) => sliderHTML("ex-t" + i, S(`mover en ${a}`,`move along ${a}`), -1, 1, .02, st.t[i])).join("")
+               + ["x","y","z"].map((a, i) => sliderHTML("ex-r" + i, S(`girar sobre ${a} (°)`,`rotate about ${a} (°)`), -60, 60, 1, st.r[i])).join("")
+               + `<p class="note">${S("Los ejes dibujados son la pinza (rojo x, verde y, azul z); los giros se aplican en el orden x, y, z. Gira la vista para ver la viga salir del plano.","The axes drawn are the gripper (red x, green y, blue z); rotations are applied in the order x, y, z. Rotate the view to see the beam leave the plane.")}</p>`
+               + `<div class="callout yellow">${S("<b>Ojo con una retícula plana:</b> la energía ASAP es la misma en x, y y z (⊗ I<sub>3</sub>), así que la viga se resiste igual a doblarse <i>dentro</i> de su plano que <i>fuera</i> de él. Una tira real delgada se dobla mucho más fácil fuera del plano. Con una retícula 3D (con espesor) esa diferencia aparece sola, porque la geometría de la retícula la recoge.","<b>A note on a flat lattice:</b> the ASAP energy is the same along x, y and z (⊗ I<sub>3</sub>), so the beam resists bending <i>within</i> its plane exactly as much as <i>out</i> of it. A real thin strip bends far more easily out of plane. With a 3D lattice (with thickness) that difference appears by itself, because the lattice geometry captures it.")}</div>`;
+  };
   const T = [
     () => S(`<h2>Una viga</h2><p>Tomamos una viga sencilla (retícula 2D de 9 × 3 nodos) con su energía E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. Para manipularla hay que decir <b>qué nodos están sujetos y cómo</b>. Vamos a repartir los nodos en tres grupos.</p>`,
             `<h2>A beam</h2><p>We take a simple beam (2D lattice of 9 × 3 nodes) with its energy E = ½ p<sup>⊺</sup>(A ⊗ I<sub>3</sub>)p. To manipulate it we must say <b>which nodes are held, and how</b>. We will split the nodes into three groups.</p>`),
@@ -4114,22 +4127,30 @@ mods.ex_part = (function(){
       <div class="bigeq"><span class="eqline">∂E/∂p<sub>f</sub> = 0 &nbsp;⇒&nbsp; A<sub>ff</sub> p<sub>f</sub> + A<sub>fc</sub> p<sub>c</sub> = 0</span></div>
       <div class="bigeq"><span class="eqline">p<sub>f</sub> = J<sub>fc</sub> p<sub>c</sub></span><span class="eqline">J<sub>fc</sub> = −A<sub>ff</sub><sup>−1</sup> A<sub>fc</sub></span></div>
       <p class="note">${S("En 3D cada coeficiente actúa igual en x, y, z: la matriz completa es J<sub>fc</sub> ⊗ I<sub>3</sub>.","In 3D each coefficient acts the same on x, y, z: the full matrix is J<sub>fc</sub> ⊗ I<sub>3</sub>.")}</p>
-      <p>Mueve la pinza con los deslizadores: la viga entera se recoloca con una simple multiplicación.</p>
-      ${sliderHTML("ex-ty", S("subir / bajar la pinza","raise / lower the gripper"), -1, 1, .02, st.ty)}${sliderHTML("ex-rz", S("girar la pinza (°)","rotate the gripper (°)"), -60, 60, 1, st.rz)}
+      <p>Mueve la pinza con los deslizadores: la viga entera se recoloca con una simple multiplicación. Puedes moverla solo en el plano de la viga o en las tres dimensiones: la fórmula es la misma.</p>
+      ${motionUI()}
       <div class="callout green"><b>J<sub>fc</sub> es constante</b>: como A, no depende de las posiciones. Es el resultado general: sirve para <b>cualquier</b> forma de mover los nodos restringidos, no solo para una pinza. Su tamaño aquí: ${BEAM.f.length} × ${BEAM.c.length} (×3 en 3D).</div>`,
       `<h2>Where the free nodes end up</h2>
       <p>The free nodes settle where the energy is minimal. Splitting A into blocks (f free, c constrained):</p>
       <div class="bigeq"><span class="eqline">∂E/∂p<sub>f</sub> = 0 &nbsp;⇒&nbsp; A<sub>ff</sub> p<sub>f</sub> + A<sub>fc</sub> p<sub>c</sub> = 0</span></div>
       <div class="bigeq"><span class="eqline">p<sub>f</sub> = J<sub>fc</sub> p<sub>c</sub></span><span class="eqline">J<sub>fc</sub> = −A<sub>ff</sub><sup>−1</sup> A<sub>fc</sub></span></div>
       <p class="note">${S("En 3D cada coeficiente actúa igual en x, y, z: la matriz completa es J<sub>fc</sub> ⊗ I<sub>3</sub>.","In 3D each coefficient acts the same on x, y, z: the full matrix is J<sub>fc</sub> ⊗ I<sub>3</sub>.")}</p>
-      <p>Move the gripper with the sliders: the whole beam repositions itself with a simple multiplication.</p>
-      ${sliderHTML("ex-ty", "raise / lower the gripper", -1, 1, .02, st.ty)}${sliderHTML("ex-rz", "rotate the gripper (°)", -60, 60, 1, st.rz)}
+      <p>Move the gripper with the sliders: the whole beam repositions itself with a simple multiplication. You can move it only in the beam's plane or in all three dimensions: the formula is the same.</p>
+      ${motionUI()}
       <div class="callout green"><b>J<sub>fc</sub> is constant</b>: like A, it does not depend on the positions. It is the general result: it holds for <b>any</b> way of moving the constrained nodes, not only for a gripper. Its size here: ${BEAM.f.length} × ${BEAM.c.length} (×3 in 3D).</div>`)
   ];
   M.panel = () => (exRelabel(), "") + `<span class="stepk">${S("Parte 3","Part 3")} · ${M.sub + 1}/${NS}</span><h1>${S("Partir los nodos","Partitioning the nodes")}</h1>${T[M.sub]()}`;
   M.bind = () => {
     if ($("ex-def")) $("ex-def").onclick = () => { BEAM.defaults(); renderUI(); };
     for (const [id, key, u] of [["ex-ty","ty",""],["ex-rz","rz","°"]]){ const el = $(id); if (el) el.oninput = () => { st[key] = +el.value; $(id + "-v").textContent = el.value + u; }; }
+    for (let i = 0; i < 3; i++){
+      const et = $("ex-t" + i); if (et) et.oninput = () => { st.t[i] = +et.value; $("ex-t" + i + "-v").textContent = et.value; };
+      const er = $("ex-r" + i); if (er) er.oninput = () => { st.r[i] = +er.value; $("ex-r" + i + "-v").textContent = er.value + "°"; };
+    }
+    // switching mode keeps the current pose: the planar sliders map onto y and the rotation about z
+    if ($("ex-m2")) $("ex-m2").onclick = () => { if (st.mode === "2d") return; st.mode = "2d"; st.ty = st.t[1]; st.rz = st.r[2]; st.t = [0, 0, 0]; st.r = [0, 0, 0]; renderUI(); };
+    if ($("ex-m3")) $("ex-m3").onclick = () => { if (st.mode === "3d") return; st.mode = "3d"; st.t = [0, st.ty, 0]; st.r = [0, 0, st.rz];
+      M.camera.position.set(2.6, 1.9, 3.6); M.orbit.target.set(0, .2, 0); M.orbit.update(); renderUI(); };
   };
   return M;
 })();
