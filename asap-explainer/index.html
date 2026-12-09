@@ -2205,9 +2205,9 @@ const ROBOTS = (function(){
   const nedNum = numericModel(nedFrames, 6, NEDL.lo, NEDL.hi, { mu: .002, okPos: 2e-4, okRot: 2e-3, seeds: [[0, 0.3, -0.4, 0, -0.9, 0], [0, -0.5, 0.5, 0, -1.2, 0], [0, 0.4, 0.6, 0, -1.4, 0]] });
   const MODELS = {
     ur5:   { id: "ur5",   name: "UR5",          sh: 0.089, reach: 0.85, dof: 6, ik: "analytic", frames: urFrames, home: [0, -1.57, 1.57, -1.57, -1.57, 0], color: 0x5f87b5, link: .045, dScale: 1,
-             solve(T, qPrev){ return pick(urIK(T), qPrev, urFrames, T); } },
+             solve(T, qPrev){ return pick(urIK(T), qPrev, urFrames, T); }, solveAll(T){ return verified(urIK(T), urFrames, T); } },
     irb120:{ id: "irb120",name: "ABB IRB 120",  sh: 0.29, reach: 0.58, dof: 6, ik: "analytic", frames: abFrames, home: [0, 0, 0, 0, 0.5, 0], color: 0xe8862a, link: .04, dScale: 1,
-             solve(T, qPrev){ return pick(abIK(T), qPrev, abFrames, T); } },
+             solve(T, qPrev){ return pick(abIK(T), qPrev, abFrames, T); }, solveAll(T){ return verified(abIK(T), abFrames, T); } },
     // Niryo Ned2: the exact chain of Niryo's URDF (all offsets included), so the wrist is not spherical:
     // numerical IK (damped least squares) with the URDF joint limits
     ned2:  { id: "ned2", name: "Niryo Ned2", sh: 0.166, reach: 0.44, dof: 6, ik: "numeric", frames: nedFrames, home: [0, 0.3, -0.4, 0, -0.9, 0], color: 0x2a6fbf, link: .03, dScale: .55, mountH: .2, toolLen: .05,
@@ -2220,6 +2220,8 @@ const ROBOTS = (function(){
                let best = null, bd = Infinity; for (const q of scIK(T)){ const qq = q.map((v, i) => i === 2 ? v : qPrev[i] + wrap(v - qPrev[i])); const dd = qq.reduce((s, v, i) => s + (v - qPrev[i])**2, 0); if (dd < bd){ bd = dd; best = qq; } } return best; },
              solveFar(T, qPrev){ return this.solve(T, qPrev); } }
   };
+  // every analytical solution that forward kinematics confirms (used to choose a natural posture when placing the arm)
+  function verified(sols, frames, T){ return sols.filter(q => q.every(v => isFinite(v)) && (e => e[0] < 1e-4 && e[1] < 1e-3)(poseErr(frames(q)[frames(q).length-1], T))); }
   // choose the analytical solution closest to the previous configuration, verified by forward kinematics
   function pick(sols, qPrev, frames, T){
     let best = null, bd = Infinity;
@@ -2687,9 +2689,38 @@ function makeAdv(opt){
   }
   const R3 = q => new V(rest[3*q], rest[3*q+1], rest[3*q+2]);
   const P3 = (arr, q) => new V(arr[3*q], arr[3*q+1], arr[3*q+2]);
+  // which nodes the camera can see: on the surface of the lattice, on a face turned towards the camera, and not hidden behind
+  // another part of the object. The method measures only what the camera sees (it does not reconstruct the whole lattice),
+  // so the servoed nodes must be visible ones
+  function visibleNodes(P){
+    if (!camNom) camPose();
+    const X = q => P ? P3(P, q) : R3(q), cp = camNom.p, vis = new Uint8Array(n), N = [nx, ny, nz];
+    const pos = [...Array(n)].map((_, q) => X(q)), dist = pos.map(x => x.distanceTo(cp));
+    for (let q = 0; q < n; q++){
+      const ijk = ijkOf[q], toC = cp.clone().sub(pos[q]).normalize();
+      let facing = false, surface = false;
+      for (let a = 0; a < 3 && !facing; a++){
+        if (N[a] < 2){ facing = true; surface = true; break; }           // a flat (2D/1D) lattice is a two-sided surface
+        const nb = s => { const t = ijk.slice(); t[a] += s; return (t[a] < 0 || t[a] >= N[a]) ? -1 : at(...t); };
+        const lo = nb(-1), hi = nb(1);
+        if (lo < 0 && hi >= 0){ surface = true; if (pos[q].clone().sub(pos[hi]).normalize().dot(toC) > .05) facing = true; }
+        if (hi < 0 && lo >= 0){ surface = true; if (pos[q].clone().sub(pos[lo]).normalize().dot(toC) > .05) facing = true; }
+      }
+      if (!surface || !facing) continue;
+      // hidden behind another node of the object (concave shapes such as a ring seen from above)
+      const ray = pos[q].clone().sub(cp).normalize(); let hid = false;
+      for (let r = 0; r < n && !hid; r++){ if (r === q || dist[r] > dist[q] - .5*d) continue;
+        const w = pos[r].clone().sub(cp), perp = w.clone().addScaledVector(ray, -w.dot(ray)).length(); if (perp < .45*d) hid = true; }
+      if (!hid) vis[q] = 1;
+    }
+    return vis;
+  }
+  M._visible = () => { const v = visibleNodes(p); return servo.map(q => v[q]); };
+  M._visCount = () => { const v = visibleNodes(p); return [v.reduce((a, b) => a + b, 0), n]; };
   function autoServo(k){
-    const free = [...Array(n).keys()].filter(q => role[q] === 0);
+    let free = [...Array(n).keys()].filter(q => role[q] === 0);
     if (!free.length) return [];
+    if (cfg.sense){ const vis = visibleNodes(p && p.length === 3*n ? p : null), fv = free.filter(q => vis[q]); if (fv.length >= Math.min(k, 3)) free = fv; }
     // spread over the object: start from the free node farthest from all grippers, then farthest-point sampling
     const gc = grips.length ? grips.map(g => g.hRest) : [objCenter];
     let first = free.reduce((b, q) => Math.min(...gc.map(c => R3(q).distanceTo(c))) > Math.min(...gc.map(c => R3(b).distanceTo(c))) ? q : b, free[0]);
@@ -2704,6 +2735,7 @@ function makeAdv(opt){
 
   // ---------------- constraints: ASAP Jacobian + ARAP factorization + grippers ----------------
   function setup(){
+    visCache = null;
     const G = ROB ? cfg.arms : cfg.G;
     const groups = [...Array(G)].map(() => []);
     const anchors = [];
@@ -2763,9 +2795,9 @@ function makeAdv(opt){
       return { nodes, hRest, r0: nodes.map(q => R3(q).sub(hRest)), h: hRest.clone(), R: new THREE.Quaternion(), color: GCOL[g % 4], fail: false };
     });
     servo = servo.filter(q => role[q] === 0);
+    camPose();
     if (!servo.length && opt.servoPick) servo = opt.servoPick({ ijkOf, nx, ny, nz, at, role }).filter(q => q >= 0 && role[q] === 0);
     if (!servo.length) servo = autoServo(cfg.nServo);
-    camPose();
     if (ROB){ const err = placeRobots(); if (err) return err; }
     return null;
   }
@@ -2946,13 +2978,14 @@ function makeAdv(opt){
     if (opt.frames){
       if (!camViz.userData.ax){
         const ax = new THREE.AxesHelper(.12); camViz.add(ax); camViz.userData.ax = ax;
-        const wl = new THREE.AxesHelper(.25); M.scene.add(wl); camViz.userData.w = wl;
+        const wl = new THREE.AxesHelper(.25); wl.position.y = .002; wl.renderOrder = 1; M.scene.add(wl); camViz.userData.w = wl;
         camViz.userData.lc = makeLabel(M.scene, "{C}", "#1f2933", .07); camViz.userData.lw = makeLabel(M.scene, "{W}", "#1f2933", .07);
       }
       const U = camViz.userData; U.w.visible = U.lc.visible = U.lw.visible = cfg.sense;
       U.lc.position.copy(camViz.position).add(new V(0, .12, 0)); U.lw.position.set(.06, .06, .06);
     }
   }
+  let visCache = null;
   function insetDraw(){
     if (!inset){ inset = document.createElement("canvas"); inset.className = "caminset"; inset.width = 320; inset.height = 240; $("stage").appendChild(inset); }
     const show = cfg.sense && active === M; inset.style.display = show ? "block" : "none"; if (!show || !camNom) return;
@@ -2962,9 +2995,13 @@ function makeAdv(opt){
     c.fillStyle = "#a9b4c0"; for (let q = 0; q < n; q++){ const o = project(camTrue, P3(p, q)); if (o.z > 0){ c.beginPath(); c.arc(o.u*k, o.v*k, 1.6, 0, 7); c.fill(); } }
     // targets (red) and measurements (black ×) as the controller sees them: drawn with the nominal camera
     target.forEach(t => { const o = project(camNom, t); c.strokeStyle = "#d62828"; c.lineWidth = 1.5; c.beginPath(); c.arc(o.u*k, o.v*k, 5, 0, 7); c.stroke(); });
-    (sF || []).forEach(m => { const o = project(camNom, m); c.strokeStyle = "#111"; c.lineWidth = 1.5; c.beginPath(); c.moveTo(o.u*k-4, o.v*k-4); c.lineTo(o.u*k+4, o.v*k+4); c.moveTo(o.u*k+4, o.v*k-4); c.lineTo(o.u*k-4, o.v*k+4); c.stroke(); });
+    // servoed nodes the camera cannot see right now (turned away or hidden by the object): drawn grey and counted
+    if (!visCache || frameN % 15 === 0) visCache = visibleNodes(p);
+    const hidden = servo.filter(q => !visCache[q]).length;
+    (sF || []).forEach((m, a) => { const o = project(camNom, m); c.strokeStyle = visCache[servo[a]] ? "#111" : "#9aa3ad"; c.lineWidth = 1.5; c.beginPath(); c.moveTo(o.u*k-4, o.v*k-4); c.lineTo(o.u*k+4, o.v*k+4); c.moveTo(o.u*k+4, o.v*k-4); c.lineTo(o.u*k-4, o.v*k+4); c.stroke(); });
     c.fillStyle = "#1f2933"; c.font = "11px system-ui, sans-serif";
     c.fillText(S(`Cámara 640×480 · σ = ${cfg.px} px`, `Camera 640×480 · σ = ${cfg.px} px`), 6, 14);
+    if (hidden){ c.fillStyle = "#c92a2a"; c.fillText(S(`${hidden} nodo(s) servocontrolado(s) no visibles`, `${hidden} servoed node(s) not visible`), 6, 30); }
   }
 
   // ---------------- control ----------------
@@ -3135,6 +3172,15 @@ function makeAdv(opt){
   // ---------------- robots ----------------
   const toArr = (h, R) => { const m = new THREE.Matrix4().compose(h, R, new V(1,1,1)); const e = m.elements; return [e[0],e[4],e[8],e[12], e[1],e[5],e[9],e[13], e[2],e[6],e[10],e[14], 0,0,0,1]; };
   const fromArr = A => new THREE.Matrix4().set(...A);
+  // how natural a posture looks for an industrial arm: elbow above the shoulder–flange line (elbow up), upper arm not
+  // pointing down, and the wrist away from its singularity (the joint before the last two not straight)
+  function naturalness(model, q){
+    const F = model.frames(q), P = F.map(A => new V(A[3], A[7], A[11])), S = P[1], Fl = P[P.length-1], d = Fl.clone().sub(S), L2 = Math.max(1e-9, d.lengthSq());
+    let up = -Infinity, E = S;
+    for (let i = 2; i < P.length - 2; i++){ const t = Math.max(0, Math.min(1, P[i].clone().sub(S).dot(d) / L2)), off = P[i].z - (S.z + t*d.z); if (off > up){ up = off; E = P[i]; } }
+    const wrist = model.dof === 6 ? Math.abs(Math.sin(q[4])) : 1;
+    return up + .5*Math.min(0, E.z - S.z) + .08*wrist;
+  }
   function placeRobots(){
     const model = ROBOTS.MODELS[cfg.robot], sc = model.dScale || 1, toolLen = model.toolLen ?? .09, mg = .06*Math.min(1, Math.max(.5, sc*1.4));
     for (const g of grips){
@@ -3169,6 +3215,10 @@ function makeAdv(opt){
             const Tb = new THREE.Matrix4().makeBasis(xb, yb, zb).setPosition(base);
             g.robot = { model, Tb, TbInv: Tb.clone().invert(), q: model.home.slice(), ped: by };
             let q = ikFor(g, g.hRest, new THREE.Quaternion(), model.home);
+            // analytic arms: among all IK branches take the most natural posture, not just the one nearest to "home"
+            if (q && model.solveAll){ const Tw = flangeWorld(g, g.hRest, new THREE.Quaternion()), e = g.robot.TbInv.clone().multiply(Tw).elements;
+              const all = model.solveAll([e[0],e[4],e[8],e[12], e[1],e[5],e[9],e[13], e[2],e[6],e[10],e[14], 0,0,0,1]).map(s => s.map((v, i) => model.home[i] + Math.atan2(Math.sin(v - model.home[i]), Math.cos(v - model.home[i]))));
+              let bs = -Infinity; for (const s of all){ const sc2 = naturalness(model, s) - .002*s.reduce((t, v, i) => t + (v - model.home[i])**2, 0); if (sc2 > bs){ bs = sc2; q = s; } } }
             if (!q && model.solveFar && farBudget-- > 0){ const Tw = flangeWorld(g, g.hRest, new THREE.Quaternion()), e = g.robot.TbInv.clone().multiply(Tw).elements;
               q = model.solveFar([e[0],e[4],e[8],e[12], e[1],e[5],e[9],e[13], e[2],e[6],e[10],e[14], 0,0,0,1], model.home); }
             if (!q) continue;
@@ -3285,6 +3335,8 @@ function makeAdv(opt){
     Object.assign(M, baseScene());
     M.camera.position.set(ROB ? 1.0 : 1.5, ROB ? 1.0 : 1.4, ROB ? 1.6 : 2.4); M.orbit.target.set(0, ROB ? .3 : .6, 0);
     const grid = new THREE.GridHelper(ROB ? 3 : 5, ROB ? 30 : 25, 0xdfe4ea, 0xf0f2f5); M.scene.add(grid);
+    // the floor grid is drawn first and never writes depth: lines lying on it (the world axes) cannot flicker against it
+    grid.material.depthWrite = false; grid.renderOrder = -1;
     inst = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 9), new THREE.MeshStandardMaterial({ roughness: .5 }), MAXN);
     inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); inst.frustumCulled = false;
     for (let q = 0; q < MAXN; q++) inst.setColorAt(q, colFree);
@@ -3800,6 +3852,11 @@ const EX = {
 // ---------------------------------------------------------------------
 // 1 · The three-node set: optimal translation, rotation and scale, energy, forces
 // ---------------------------------------------------------------------
+// every step can be put back as it was when first opened: its values and its view (button "↺ Reset" in the top bar)
+const exView = M => { M.cam0 = { p: M.camera.position.clone(), t: M.orbit.target.clone() }; };
+const exViewReset = (M, p, t) => { M.camera.position.copy(p || M.cam0.p); M.orbit.target.copy(t || M.cam0.t); M.orbit.update(); };
+const exResetBtn = () => `<button id="ex-reset">↺ ${S("Restablecer","Reset")}</button>`;
+
 mods.ex_triad = (function(){
   const M = { id: "ex_triad", sub: 0 };
   const NS = 7;
@@ -3814,8 +3871,8 @@ mods.ex_triad = (function(){
   const COL = [0x2f9e44, 0x2f9e44, 0x2f9e44];
   M.init = function(){
     Object.assign(M, baseScene());
-    M.camera.position.set(.4, .5, 4.3); M.orbit.target.set(0, -.2, 0);
-    { const gh = new THREE.GridHelper(6, 12, 0xe6e9ee, 0xf2f4f7); gh.position.y = -1.9; M.scene.add(gh); }
+    M.camera.position.set(.4, .5, 4.3); M.orbit.target.set(0, -.2, 0); exView(M);
+    { const gh = new THREE.GridHelper(6, 12, 0xe6e9ee, 0xf2f4f7); gh.position.y = -1.9; gh.material.depthWrite = false; gh.renderOrder = -1; M.scene.add(gh); }
     restLine = EX.line(M.scene, 0x9aa5b1); REST.forEach(v => { const s = EX.sphere(M.scene, 0x9aa5b1, .055); s.position.copy(v); restNodes.push(s); }); EX.setLine(restLine, REST);
     restLbl = exLabel(M.scene, () => S("reposo","rest"), "#667085", .3);
     curLine = EX.line(M.scene, 0x2f9e44);
@@ -3866,7 +3923,7 @@ mods.ex_triad = (function(){
     draw();
     if (M.sub >= 4 && $("ex-E")) $("ex-E").textContent = fmt(fit().E, 4);
   };
-  M.toolbar = () => `<button id="ex-replay" ${M.sub >= 1 && M.sub <= 3 ? "" : "disabled"}>↻ ${S("Repetir animación","Replay animation")}</button><button id="ex-resetp">${S("Volver a la forma inicial","Back to the initial shape")}</button>`;
+  M.toolbar = () => `<button id="ex-replay" ${M.sub >= 1 && M.sub <= 3 ? "" : "disabled"}>↻ ${S("Repetir animación","Replay animation")}</button><button id="ex-resetp">${S("Volver a la forma inicial","Back to the initial shape")}</button>` + exResetBtn();
   M.legend = () => `<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos actuales (arrástralos)","Current nodes (drag them)")}</div>
     <div><span class="dot" style="background:#9aa5b1"></span>${S("Forma en reposo","Rest shape")}</div>
     ${M.sub >= 1 ? `<div><span class="dot" style="background:#1f6fb2"></span>${S("Copia ajustada de la forma en reposo","Fitted copy of the rest shape")}</div>` : ""}
@@ -3926,6 +3983,7 @@ mods.ex_triad = (function(){
   M.bind = () => {
     $("ex-replay").onclick = () => { anim = 0; animT = performance.now(); };
     $("ex-resetp").onclick = () => { nodes.forEach((n, i) => n.position.copy(P0[i])); anim = 1; };
+    $("ex-reset").onclick = () => { nodes.forEach((n, i) => n.position.copy(P0[i])); exViewReset(M); M.setSub(M.sub); };
   };
   return M;
 })();
@@ -3944,8 +4002,8 @@ mods.ex_lattice = (function(){
   const DIMS = [[7,1,1],[5,4,1],[4,3,3],[6,1,1]];
   M.init = function(){
     Object.assign(M, baseScene());
-    M.camera.position.set(2.2, 2.0, 4.2); M.orbit.target.set(0, 0, 0);
-    { const gh = new THREE.GridHelper(8, 16, 0xe6e9ee, 0xf2f4f7); gh.position.y = -1.6; M.scene.add(gh); }
+    M.camera.position.set(2.2, 2.0, 4.2); M.orbit.target.set(0, 0, 0); exView(M);
+    { const gh = new THREE.GridHelper(8, 16, 0xe6e9ee, 0xf2f4f7); gh.position.y = -1.6; gh.material.depthWrite = false; gh.renderOrder = -1; M.scene.add(gh); }
     edges = EX.segs(M.scene, 0x8a9aab); hl = EX.segs(M.scene, 0xf59e0b); hl.material.linewidth = 3;
     for (let k = 0; k < 3; k++){ const s = EX.sphere(M.scene, 0xf59e0b, .1); s.material.transparent = true; s.material.opacity = .55; hlNodes.push(s); }
     build();
@@ -3988,7 +4046,7 @@ mods.ex_lattice = (function(){
       if ($("ex-E2")) $("ex-E2").textContent = fmt(E, 4);
     }
   };
-  M.toolbar = () => M.sub === 3 ? `<button id="ex-rl">${S("Volver a la forma inicial","Back to the initial shape")}</button>` : "";
+  M.toolbar = () => (M.sub === 3 ? `<button id="ex-rl">${S("Volver a la forma inicial","Back to the initial shape")}</button>` : "") + exResetBtn();
   M.legend = () => `<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div>${M.sub < 3 ? `<div><span class="dot" style="background:#f59e0b"></span>${S("Un conjunto de tres nodos","One three-node set")}</div>` : `<div><span class="dot" style="background:#d62828"></span>${S("Fuerzas −(A ⊗ I)p","Forces −(A ⊗ I)p")}</div>`}`;
   M.hint = () => M.sub === 3 ? S("Arrastra cualquier nodo","Drag any node") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   const head = () => [["1D","una cadena","a chain"],["2D","una lámina","a sheet"],["3D","un volumen","a volume"]][Math.min(M.sub, 2)];
@@ -4013,7 +4071,7 @@ mods.ex_lattice = (function(){
       <div class="bigeq">f = −∂E/∂p = −(A ⊗ I<sub>3</sub>) p</div>
       <p>${S("Arrastra nodos: las flechas rojas son esas fuerzas. E =","Drag nodes: the red arrows are those forces. E =")} <b><span id="ex-E2"></span></b></p>`;
   };
-  M.bind = () => { if ($("ex-rl")) $("ex-rl").onclick = () => build(); };
+  M.bind = () => { if ($("ex-rl")) $("ex-rl").onclick = () => build(); if ($("ex-reset")) $("ex-reset").onclick = () => { build(); exViewReset(M); }; };
   return M;
 })();
 
@@ -4068,8 +4126,8 @@ const ROLECOL = { a: 0xa16207, g: 0xc2187a, f: 0x2f9e44, s: 0x111111, n: 0x8a9aa
 
 function beamScene(M){
   Object.assign(M, baseScene());
-  M.camera.position.set(.8, 1.2, 4.6); M.orbit.target.set(0, .2, 0);
-  { const gh = new THREE.GridHelper(8, 16, 0xe6e9ee, 0xf2f4f7); gh.position.y = -1; M.scene.add(gh); }
+  M.camera.position.set(.8, 1.2, 4.6); M.orbit.target.set(0, .2, 0); exView(M);
+  { const gh = new THREE.GridHelper(8, 16, 0xe6e9ee, 0xf2f4f7); gh.position.y = -1; gh.material.depthWrite = false; gh.renderOrder = -1; M.scene.add(gh); }
   M.nodes = BEAM.rest.map(v => { const s = EX.sphere(M.scene, 0x8a9aab, .07); s.position.copy(v); return s; });
   M.edges = EX.segs(M.scene, 0x8a9aab);
   BEAM_SCENES.push(M);
@@ -4121,7 +4179,7 @@ mods.ex_part = (function(){
     ["a","g","f"].forEach((r, i) => { labels[i].visible = show[r]; labels[i].position.copy(cen(r)).add(new V(0, .55, 0)); });
   };
   M.toolbar = () => `<span class="tlabel">${S("Retícula","Lattice")}</span><div class="seg"><button id="ex-l2" class="${BEAM.nz === 1 ? "on" : ""}">2D · 9×3</button><button id="ex-l3" class="${BEAM.nz > 1 ? "on" : ""}">3D · 9×3×3</button></div>`
-    + (M.sub === 3 ? `<button id="ex-def">${S("Volver a la partición inicial","Back to the initial partition")}</button>` : "");
+    + (M.sub === 3 ? `<button id="ex-def">${S("Volver a la partición inicial","Back to the initial partition")}</button>` : "") + exResetBtn();
   M.legend = () => `<div><span class="dot" style="background:#a16207"></span>${S("Anclados (a)","Anchored (a)")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados (g)","Gripped (g)")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres (f)","Free (f)")}</div>`;
   M.hint = () => M.sub === 3 ? S("Haz clic en un nodo para cambiar su papel (libre → anclado → agarrado)","Click a node to change its role (free → anchored → gripped)") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   // what the ⊗ I₃ structure implies (also shown in part 4)
@@ -4165,6 +4223,9 @@ mods.ex_part = (function(){
   M.panel = () => (exRelabel(), "") + `<span class="stepk">${S("Parte 3","Part 3")} · ${M.sub + 1}/${NS}</span><h1>${S("Partir los nodos","Partitioning the nodes")}</h1>${T[M.sub]()}`;
   M.bind = () => {
     if ($("ex-def")) $("ex-def").onclick = () => { BEAM.defaults(); renderUI(); };
+    // reset: gripper back to rest (both modes), the view, and on the partition step also the partition
+    if ($("ex-reset")) $("ex-reset").onclick = () => { st.ty = st.rz = 0; st.t = [0, 0, 0]; st.r = [0, 0, 0]; if (M.sub === 3) BEAM.defaults();
+      if (BEAM.nz > 1 || st.mode === "3d") exViewReset(M, new V(2.6, 1.9, 3.6), new V(0, .2, 0)); else exViewReset(M); renderUI(); };
     if ($("ex-l2")) $("ex-l2").onclick = () => { setBeamDim(1); renderUI(); };
     if ($("ex-l3")) $("ex-l3").onclick = () => { setBeamDim(3); M.camera.position.set(2.6, 1.9, 3.6); M.orbit.target.set(0, .2, 0); M.orbit.update(); renderUI(); };
     for (const [id, key, u] of [["ex-ty","ty",""],["ex-rz","rz","°"]]){ const el = $(id); if (el) el.oninput = () => { st[key] = +el.value; $(id + "-v").textContent = el.value + u; }; }
@@ -4241,7 +4302,7 @@ mods.ex_ctrl = (function(){
     tgt.forEach((t, k) => { t.visible = M.sub === 3 && !!st.target && k < BEAM.servo.length; if (t.visible) t.position.copy(st.target[k]); });
     sLbl.forEach((l, k) => { l.visible = k < BEAM.servo.length; if (l.visible) l.position.copy(P[BEAM.servo[k]]).add(new V(0, .2, 0)); });
   };
-  M.toolbar = () => M.sub === 3 ? `<button id="ex-run" class="primary">${st.run ? "⏸ " + S("Pausa","Pause") : "▶ " + S("Controlar","Control")}</button><button id="ex-tgt">${S("Nuevo objetivo","New target")}</button><button id="ex-home">${S("Pinza a reposo","Gripper to rest")}</button>` : "";
+  M.toolbar = () => M.sub === 3 ? `<button id="ex-run" class="primary">${st.run ? "⏸ " + S("Pausa","Pause") : "▶ " + S("Controlar","Control")}</button><button id="ex-tgt">${S("Nuevo objetivo","New target")}</button><button id="ex-home">${S("Pinza a reposo","Gripper to rest")}</button>` + exResetBtn() : exResetBtn();
   M.legend = () => `<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")}</div><div><span class="dot" style="background:#111"></span>${S("Servocontrolados (s)","Servoed (s)")}</div>${M.sub === 3 ? `<div><span class="dot" style="background:#d62828"></span>${S("Objetivos","Targets")}</div>` : ""}`;
   M.hint = () => M.sub === 0 ? S("Haz clic en nodos libres para elegir los servocontrolados","Click free nodes to choose the servoed ones") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   const twistSliders = () => ["v<sub>x</sub>","v<sub>y</sub>","v<sub>z</sub>","ω<sub>x</sub>","ω<sub>y</sub>","ω<sub>z</sub>"].map((l, i) => sliderHTML("ex-u" + i, l, -1, 1, .05, i < 3 ? st.v[i] : st.w[i-3])).join("");
@@ -4301,6 +4362,9 @@ mods.ex_ctrl = (function(){
     if ($("ex-run")) $("ex-run").onclick = () => { if (!st.target) newTarget(); st.run = !st.run; renderUI(); };
     if ($("ex-tgt")) $("ex-tgt").onclick = () => { newTarget(); };
     if ($("ex-home")) $("ex-home").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); renderUI(); };
+    // reset: gripper to rest, no target, twist sliders and gains to their initial values, and the view
+    if ($("ex-reset")) $("ex-reset").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.hist = []; st.v = [0, 0, 0]; st.w = [0, 0, 0]; st.alpha = 2; st.mu = .02;
+      if (BEAM.nz > 1) exViewReset(M, new V(2.6, 1.9, 3.6), new V(0, .2, 0)); else exViewReset(M); renderUI(); };
   };
   return M;
 })();
