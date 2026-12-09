@@ -1707,7 +1707,7 @@ function toast(msg, ms = 3200){
 function sliderHTML(id, label, min, max, step, val, unit = ""){
   return `<div class="slider"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}"><span class="v" id="${id}-v">${val}${unit}</span></div>`;
 }
-const mods = {};
+const mods = {}; window.__mods = mods;
 let active = null;
 const TABS = ["ex_triad","ex_lattice","ex_part","ex_ctrl","ex1","ex2","ex3","ex4"];
 const GUIDED = true;     // guided explainer: steps with sub-steps and Previous / Next navigation
@@ -2384,17 +2384,44 @@ const SKIN = (() => {
 //  constant ASAP Jacobian, damped pseudo-inverse P control, object simulated with ARAP
 // ======================================================================
 const LIN = (function(){
+  // sparse SPD solver: reverse Cuthill–McKee reordering + envelope (skyline) Cholesky. A lattice is a long, thin graph,
+  // so after reordering every row of L only reaches a few dozen columns back: factor and solves cost O(m·b), not O(m²)/O(m³)
   function cholesky(A, m){
-    const L = new Float64Array(m*m);
-    for (let i = 0; i < m; i++) for (let j = 0; j <= i; j++){
-      let s = A[i*m+j]; for (let k = 0; k < j; k++) s -= L[i*m+k]*L[j*m+k];
-      if (i === j){ if (s <= 1e-12) return null; L[i*m+i] = Math.sqrt(s); } else L[i*m+j] = s / L[j*m+j];
+    const adj = [...Array(m)].map(() => []);
+    for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) if (i !== j && A[i*m+j] !== 0) adj[i].push(j);
+    const deg = adj.map(a => a.length), seen = new Uint8Array(m), order = [];
+    while (order.length < m){
+      // start each component from a pseudo-peripheral node (end of a BFS from its min-degree node)
+      let s = -1; for (let i = 0; i < m; i++) if (!seen[i] && (s < 0 || deg[i] < deg[s])) s = i;
+      for (let rep = 0; rep < 2; rep++){
+        const lv = new Int32Array(m).fill(-1), Q = [s]; lv[s] = 0; let last = s;
+        for (let h = 0; h < Q.length; h++){ const u = Q[h]; for (const v of adj[u]) if (!seen[v] && lv[v] < 0){ lv[v] = lv[u] + 1; Q.push(v); if (lv[v] > lv[last] || (lv[v] === lv[last] && deg[v] < deg[last])) last = v; } }
+        s = last;
+      }
+      const Q = [s]; seen[s] = 1;
+      for (let h = 0; h < Q.length; h++){ const nb = adj[Q[h]].filter(v => !seen[v]).sort((a, b) => deg[a] - deg[b]); for (const v of nb){ seen[v] = 1; Q.push(v); } }
+      order.push(...Q);
     }
-    return L;
+    order.reverse();
+    const inv = new Int32Array(m); order.forEach((o, k) => inv[o] = k);
+    const first = new Int32Array(m), rows = new Array(m);
+    for (let i = 0; i < m; i++){ let f = i; for (const j of adj[order[i]]) f = Math.min(f, inv[j]); first[i] = f; }
+    for (let i = 0; i < m; i++){
+      const fi = first[i], ri = new Float64Array(i - fi + 1), oi = order[i]; rows[i] = ri;
+      for (let j = fi; j <= i; j++){
+        let s = A[oi*m + order[j]];
+        const rj = rows[j], fj = first[j], k0 = Math.max(fi, fj);
+        for (let k = k0; k < j; k++) s -= ri[k - fi]*rj[k - fj];
+        if (j === i){ if (s <= 1e-12) return null; ri[i - fi] = Math.sqrt(s); } else ri[j - fi] = s / rj[j - fj];
+      }
+    }
+    return { order, first, rows, y: new Float64Array(m) };
   }
   function cholSolve(L, m, b){
-    for (let i = 0; i < m; i++){ let s = b[i]; for (let k = 0; k < i; k++) s -= L[i*m+k]*b[k]; b[i] = s / L[i*m+i]; }
-    for (let i = m-1; i >= 0; i--){ let s = b[i]; for (let k = i+1; k < m; k++) s -= L[k*m+i]*b[k]; b[i] = s / L[i*m+i]; }
+    const { order, first, rows, y } = L;
+    for (let i = 0; i < m; i++){ const ri = rows[i], fi = first[i]; let s = b[order[i]]; for (let k = fi; k < i; k++) s -= ri[k - fi]*y[k]; y[i] = s / ri[i - fi]; }
+    for (let i = m-1; i >= 0; i--){ const ri = rows[i], fi = first[i], x = y[i] / ri[i - fi]; y[i] = x; for (let k = fi; k < i; k++) y[k] -= ri[k - fi]*x; }
+    for (let i = 0; i < m; i++) b[order[i]] = y[i];
     return b;
   }
   function extractRotation(A, q){
@@ -2848,6 +2875,7 @@ function makeAdv(opt){
     return J.map(row => grips.flatMap((g, k) => Jgs[k][0].map((_, j) => { let s = 0; for (let c = 0; c < 6; c++) s += row[6*k+c]*Jgs[k][c][j]; return s; })));
   }
   M.analysisData = () => {
+    runTargetJob(1e9);
     if (!servo.length || !target.length) return null;
     const e = []; servo.forEach((s, a) => { const v = target[a].clone().sub(P3(p, s)); e.push(v.x, v.y, v.z); });   // e = s* - s
     if (ROB && grips[0].robot.model.under){
@@ -2868,10 +2896,10 @@ function makeAdv(opt){
   function gauss(){ let u = 0, v = 0; while (u === 0) u = Math.random(); while (v === 0) v = Math.random(); return Math.sqrt(-2*Math.log(u)) * Math.cos(2*Math.PI*v); }
   function newCalDir(){ const r = () => new V(gauss(), gauss(), gauss()).normalize(); calDir = { ax: r(), tr: r() }; }
   function camPose(){
-    const size = objSize(), D = Math.max(ROB ? .8 : 1.2, 1.5*size);
+    const size = objSize(), D = opt.camDist || Math.max(ROB ? .8 : 1.2, 1.5*size);
     // aim at the object's current centroid (a hanging cloth is well below its flat rest pose)
     const aim = objCenter.clone(); if (p && p.length === 3*n){ aim.set(0,0,0); for (let q = 0; q < n; q++) aim.add(P3(p, q)); aim.multiplyScalar(1/n); }
-    const pos = aim.clone().add(new V(0, .35*D, D)), m = new THREE.Matrix4().lookAt(pos, aim, new V(0,1,0));
+    const el = opt.camElev ?? .35, pos = aim.clone().add(new V(0, el*D, D)), m = new THREE.Matrix4().lookAt(pos, aim, new V(0,1,0));
     const R = new THREE.Quaternion().setFromRotationMatrix(m);       // camera looks along its −z (three.js convention)
     camNom = { p: pos, R, D };
     if (!calDir) newCalDir();
@@ -2899,7 +2927,7 @@ function makeAdv(opt){
   // e_{k+1} = (1 − a) e_k + a n_k with a = αΔt, whose stationary variance is σ² a/(2 − a)
   function noiseFloor(){
     if (!cfg.sense || !camNom) return null;
-    const z = camNom.D * Math.hypot(1, .35), sl = cfg.px*z/CAM.f, sz = (cfg.depth/1000)*z*z;
+    const z = camNom.D * Math.hypot(1, opt.camElev ?? .35), sl = cfg.px*z/CAM.f, sz = (cfg.depth/1000)*z*z;
     const se = Math.sqrt((2*sl*sl + sz*sz)/3), a = cfg.lambda*T, nn = 3*servo.length, r = Math.min(nn, 6*grips.length);
     return Math.sqrt(3) * se * Math.sqrt(a/(2-a)) * Math.sqrt(r/nn);
   }
@@ -2908,16 +2936,16 @@ function makeAdv(opt){
       camViz = new THREE.Group(); M.scene.add(camViz);
       const body = new THREE.Mesh(new THREE.BoxGeometry(.09, .06, .05), new THREE.MeshStandardMaterial({ color: 0x2b3440 })); camViz.add(body);
       const lens = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .03, 16), new THREE.MeshStandardMaterial({ color: 0x111111 })); lens.rotation.x = Math.PI/2; lens.position.z = -.035; camViz.add(lens);
-      const L = .28, hw = L*CAM.W/2/CAM.f, hh = L*CAM.H/2/CAM.f, P = [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]], pts = [];
+      const L = .12, hw = L*CAM.W/2/CAM.f, hh = L*CAM.H/2/CAM.f, P = [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]], pts = [];
       P.forEach(([x, y], i) => { pts.push(0,0,0, x,y,-L); const [x2, y2] = P[(i+1)%4]; pts.push(x,y,-L, x2,y2,-L); });
-      const fr = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x2b3440, transparent: true, opacity: .5 }));
+      const fr = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x2b3440, transparent: true, opacity: .35 }));
       fr.geometry.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)); camViz.add(fr);
     }
     camViz.visible = cfg.sense;
     if (cfg.sense && camTrue){ camViz.position.copy(camTrue.p); camViz.quaternion.copy(camTrue.R); }
     if (opt.frames){
       if (!camViz.userData.ax){
-        const ax = new THREE.AxesHelper(.18); camViz.add(ax); camViz.userData.ax = ax;
+        const ax = new THREE.AxesHelper(.12); camViz.add(ax); camViz.userData.ax = ax;
         const wl = new THREE.AxesHelper(.25); M.scene.add(wl); camViz.userData.w = wl;
         camViz.userData.lc = makeLabel(M.scene, "{C}", "#1f2933", .07); camViz.userData.lw = makeLabel(M.scene, "{W}", "#1f2933", .07);
       }
@@ -2945,14 +2973,15 @@ function makeAdv(opt){
     const J = computeJhat(), m = J[0].length;
     if (cfg.transOnly) J.forEach(row => { for (let c = 0; c < m; c++) if (c % 6 >= 3) row[c] = 0; });   // position-only control (keep the gripper's orientation)
     const sMeas = measure();                       // what the controller sees (exact positions, or the simulated camera)
+    const tgt = refTarget();                    // the target, or the point of the reference path at this time
     const e = [];
     if (cfg.sense && cfg.camFrame && camNom){
       // control in the camera frame {C}: s_C = R_CWᵀ(s_W − t), targets likewise, and Ĵ_C = (I ⊗ R_CWᵀ) Ĵ_W — the gripper
       // twists stay in the robot/world frame, whose transformation to the camera is known (calibration)
       const Ri = camNom.R.clone().invert(), Mr = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(Ri)).elements;   // column-major
-      servo.forEach((s, a) => { const v = toCam(camNom, target[a]).sub(toCam(camNom, sMeas[a])); e.push(v.x, v.y, v.z);
+      servo.forEach((s, a) => { const v = toCam(camNom, tgt[a]).sub(toCam(camNom, sMeas[a])); e.push(v.x, v.y, v.z);
         for (let c = 0; c < m; c++){ const w = [J[3*a][c], J[3*a+1][c], J[3*a+2][c]]; for (let r = 0; r < 3; r++) J[3*a+r][c] = Mr[r]*w[0] + Mr[3+r]*w[1] + Mr[6+r]*w[2]; } });
-    } else servo.forEach((s, a) => { const v = target[a].clone().sub(sMeas[a]); e.push(v.x, v.y, v.z); });
+    } else servo.forEach((s, a) => { const v = tgt[a].clone().sub(sMeas[a]); e.push(v.x, v.y, v.z); });
     const VMAX = ROB ? .08 : .12, WMAX = THREE.MathUtils.degToRad(30);
     if (ROB && grips[0].robot.model.under){
       // arms with fewer than 6 DoF: control the joints directly with the effective Jacobian Ĵ_eff = [Ĵ^(k) J_g^(k)(q)]
@@ -3029,12 +3058,23 @@ function makeAdv(opt){
       return { h: g.hRest.clone().add(off), R: qRot(rnd().multiplyScalar(THREE.MathUtils.degToRad(D.rot))).multiply(ps.R) };
     });
   }
+  const TGT = { steps: 12, it: 5, max: 900, tol: 5e-8 };
+  let tgtJob = null, refSnaps = null;
+  // optional reference path (opt.refTime seconds): the controller chases intermediate shapes s*(t) that end at the target,
+  // instead of the whole jump at once — a large jump can make it take a long detour through the arms' singularities
+  function refTarget(){
+    if (!opt.refTime || !refSnaps || refSnaps.length < 2 || cfg.task !== "script") return target;
+    const u = Math.min(1, tSim / opt.refTime) * (refSnaps.length - 1), i = Math.min(refSnaps.length - 2, Math.floor(u)), w = u - i;
+    return refSnaps[i].map((v, a) => v.clone().lerp(refSnaps[i+1][a], w));
+  }
+  M._TGT = TGT; M._tgt = () => target.map(v => [v.x, v.y, v.z]); M._goal = () => { newTarget(); runTargetJob(1e9); };
   function newTarget(){
+    tgtJob = null; refSnaps = null;
     if (!servo.length){ target = []; return; }
     if (cfg.task === "hold"){ target = servo.map(s => P3(p, s)); tSim = 0; hist = []; return; }   // keep the current shape against disturbances
     let goal = null;
     if (cfg.task === "script" && opt.script){
-      const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion };
+      const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion, reach: (k, h, R) => !ROB || reachPath(grips[k], h, R) };
       goal = opt.script[phase].goal(ctx);
     }
     if (!goal)
@@ -3050,14 +3090,36 @@ function makeAdv(opt){
       goal = cand; break;
     }
     if (!goal){ toast(S("No encontré un objetivo alcanzable por los robots: prueba otra dificultad.","Could not find a target the robots can reach: try another difficulty.")); target = servo.map(s => P3(p, s)); return; }
-    const pp = p.slice(), qs = quats.map(q => q.slice()), start = curPoses(), steps = 30;
+    // the target is the equilibrium of the simulated object with the grippers at the goal poses. Reaching it takes a few
+    // hundred ARAP iterations, so it is computed in the background, a slice per frame, and the page never freezes
+    tgtJob = targetGen(goal); target = []; lastRMSE = 0;
+  }
+  function* targetGen(goal){
+    const pp = p.slice(), qs = quats.map(q => q.slice()), start = curPoses(), steps = TGT.steps;
+    const snaps = [servo.map(s => P3(p, s))];
     for (let st = 1; st <= steps; st++){
       const poses = start.map((s0, k) => ({ h: s0.h.clone().lerp(goal[k].h, st/steps), R: s0.R.clone().slerp(goal[k].R, st/steps) }));
-      placeAll(pp, poses); arapSolve(pp, qs, 6);
+      placeAll(pp, poses); arapSolve(pp, qs, TGT.it); snaps.push(servo.map(s => P3(pp, s))); yield;
     }
-    if (gHalf > 0) arapConverge(pp, qs, 900, 1e-9);
-    target = servo.map(s => P3(pp, s));
-    tSim = 0; hist = [];
+    refSnaps = snaps;
+    let prev = pp.slice();
+    for (let it = 0; it < TGT.max; it += 5){
+      arapSolve(pp, qs, 5);
+      let dmax = 0; for (let i = 0; i < pp.length; i++){ const dd = Math.abs(pp[i] - prev[i]); if (dd > dmax) dmax = dd; prev[i] = pp[i]; }
+      if (dmax < TGT.tol) break;
+      yield;
+    }
+    const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin;
+    return fin;
+  }
+  // advance the background target computation for at most `budget` ms
+  function runTargetJob(budget){
+    if (!tgtJob) return;
+    const t0 = performance.now();
+    while (performance.now() - t0 < budget){
+      const r = tgtJob.next();
+      if (r.done){ tgtJob = null; target = r.value; tSim = 0; hist = []; return; }
+    }
   }
 
   // ---------------- robots ----------------
@@ -3164,9 +3226,42 @@ function makeAdv(opt){
     return q;
   }
   let lastIkWhy = "";
+  M._arapIt = () => { const pp = p.slice(), qs = quats.map(q => q.slice()); const t = performance.now(); arapSolve(pp, qs, 50); return [(performance.now() - t)/50, fIdx.length, edgesA.length]; };
+  // clearance test: smallest distance from the free nodes to the arm's links (joint-to-joint segments, tool excluded)
+  M._clear = () => grips.map(g => {
+    if (!g.robot) return null;
+    const F = g.robot.model.frames(g.robot.q).map(A => new V(A[3], A[7], A[11]).applyMatrix4(g.robot.Tb));
+    let best = 1e9, at = -1;
+    for (let q = 0; q < n; q++){ if (role[q] !== 0) continue; const x = P3(p, q); if (x.distanceTo(g.h) < .1) continue;
+      for (let i = 0; i + 1 < F.length; i++){ const a = F[i], b = F[i+1], ab = b.clone().sub(a), t = Math.max(0, Math.min(1, x.clone().sub(a).dot(ab) / Math.max(1e-12, ab.lengthSq()))); const d = a.clone().addScaledVector(ab, t).distanceTo(x); if (d < best){ best = d; at = i; } } }
+    return [+best.toFixed(3), at, F.length];
+  });
+  M._opt = opt;
+  M._clear2 = (ex = .06) => robotViz.slice(0, grips.length).map((rv, k) => {
+    if (!rv.mesh) return null; const g = grips[k]; rv.mesh.root.updateMatrixWorld(true);
+    const X = []; for (let q = 0; q < n; q++) if (role[q] === 0){ const x = P3(p, q); if (x.distanceTo(g.h) > ex) X.push(x); }
+    const out = []; let part = 0;
+    rv.mesh.root.traverse(o => { if (!o.isMesh) return; const pa = o.geometry.attributes.position, v = new V(); let best = 1e9;
+      for (let i = 0; i < pa.count; i += 3){ v.fromBufferAttribute(pa, i).applyMatrix4(o.matrixWorld); for (const x of X){ const d = v.distanceToSquared(x); if (d < best) best = d; } }
+      out.push([part++, +Math.sqrt(best).toFixed(3)]); });
+    return out;
+  });
   M._setupTime = () => { const t = performance.now(); const e = setup(); return [performance.now() - t, e]; };
   M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE });
   function reachable(g, h, R){ return !!ikFor(g, h, R, g.robot.q); }
+  // a goal is usable only if the arm can get there continuously: IK along the straight path from the current gripper pose,
+  // each waypoint seeded with the previous one, without joint jumps and keeping a little room from the joint limits
+  function reachPath(g, h, R, N = 10){
+    const m = g.robot.model; let q = g.robot.q;
+    for (let s = 1; s <= N; s++){
+      const hs = g.h.clone().lerp(h, s/N), Rs = g.R.clone().slerp(R, s/N), q2 = ikFor(g, hs, Rs, q);
+      if (!q2 || q2.some((v, i) => Math.abs(v - q[i]) > .4)) return false;
+      if (m.lo && q2.some((v, i) => Math.min(v - m.lo[i], m.hi[i] - v) < .3)) return false;
+      q = q2;
+    }
+    // and a little margin around the goal, so the transient can overshoot it
+    return [[.02,0,0],[-.02,0,0],[0,.02,0],[0,-.02,0],[0,0,.02],[0,0,-.02]].every(dv => !!ikFor(g, h.clone().add(new V(...dv)), R, q));
+  }
 
   // keep the viewing direction, adapt the distance to the object's size (and the arms around it)
   function fitView(){
@@ -3193,6 +3288,21 @@ function makeAdv(opt){
     for (let k = 0; k < 4; k++){ const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({ color: GCOL[k], transparent: true, opacity: .28, depthWrite: false })); b.visible = false; M.scene.add(b); gBoxes.push(b); }
     const el = renderer.domElement;
     el.addEventListener("pointerdown", onDown); el.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
+    // optional: in the view tool, a click (no drag) near a free node makes it the servoed node (opt.servoClick)
+    if (opt.servoClick){
+      let d0 = null;
+      el.addEventListener("pointerdown", e => { d0 = (active === M && tool === "orbit") ? { x: e.clientX, y: e.clientY } : null; });
+      el.addEventListener("pointerup", e => {
+        if (!d0 || active !== M || Math.hypot(e.clientX - d0.x, e.clientY - d0.y) > 5) return; d0 = null;
+        const r = el.getBoundingClientRect(); let best = -1, bd = 22;          // nearest free node on screen, within 22 px
+        for (let q = 0; q < n; q++){ if (role[q] !== 0) continue; const v = P3(p, q).project(M.camera); if (v.z > 1) continue;
+          const d = Math.hypot(r.left + (v.x+1)/2*r.width - e.clientX, r.top + (1-v.y)/2*r.height - e.clientY); if (d < bd){ bd = d; best = q; } }
+        if (best < 0) return;
+        const ns = opt.servoClick(best, { ijkOf, nx, ny, nz, at, role }).filter(q => q >= 0 && role[q] === 0);
+        if (!ns.length) return;
+        servo = ns; newTarget(); renderIfActive();
+      });
+    }
     if (!buildLattice()) return;
     const err = setup(); if (err){ console.warn(err); return; }
     reset(); newTarget(); buildSkin();
@@ -3346,10 +3456,11 @@ function makeAdv(opt){
   // ---------------- per frame ----------------
   M.tick = function(dt){
     if (!p) return;
+    if (tgtJob) runTargetJob(28);
     let steps = 1;
     if (ctrlOn){ simAcc += (dt || 1/60)*cfg.speed; steps = Math.floor(simAcc/T); simAcc -= steps*T; if (steps > 8){ steps = 8; simAcc = 0; } } else simAcc = 0;
     for (let s = 0; s < steps; s++){
-      if (ctrlOn){ if (!cfg.noCtrl) controlStep(); tSim += T; if (opt.person) perturb(tSim); }
+      if (ctrlOn && !tgtJob){ if (!cfg.noCtrl) controlStep(); tSim += T; if (opt.person) perturb(tSim); }
       placeAll(p, curPoses()); arapSolve(p, quats, 3);
     }
     if (ctrlOn && cfg.task === "script" && opt.script && opt.scriptAuto){
@@ -3359,7 +3470,7 @@ function makeAdv(opt){
     if (ctrlOn){ rateWin.push([dt || 1/60, steps*T]); if (rateWin.length > 60) rateWin.shift(); }
     if (reachWarn > 0) reachWarn--;
     lastRMSE = rmse(); frameN++;
-    if (ctrlOn && frameN % 2 === 0){ const es = errStats(); hist.push([tSim, lastRMSE, measRMSE(), es.sum, es.mx]); if (hist.length > 1500) hist.shift(); }
+    if (ctrlOn && !tgtJob && frameN % 2 === 0){ const es = errStats(); hist.push([tSim, lastRMSE, measRMSE(), es.sum, es.mx]); if (hist.length > 1500) hist.shift(); }
     draw();
     if (active === M && frameN % 6 === 0) liveUI();
   };
@@ -3447,7 +3558,8 @@ function makeAdv(opt){
   const errorHTML = () => `<h2>${S("Error de control","Control error")}</h2><div id="ex-plot">${plotErr()}</div>
     <table class="kv"><tr><td>${S("RMSE de los nodos servocontrolados","RMSE of the servoed nodes")}</td><td id="ex-e1">–</td></tr><tr><td>${S("Suma de normas Σ‖eᵢ‖","Sum of norms Σ‖eᵢ‖")}</td><td id="ex-e2">–</td></tr><tr><td>${S("Mayor error de un nodo","Largest node error")}</td><td id="ex-e3">–</td></tr></table>`;
   function liveUI(){
-    if ($("ex-plot") && frameN % 3 === 0){ const es = errStats(); $("ex-plot").innerHTML = plotErr(); $("ex-e1").textContent = fmt(lastRMSE*1000, 1) + " mm"; $("ex-e2").textContent = fmt(es.sum*1000, 1) + " mm"; $("ex-e3").textContent = fmt(es.mx*1000, 1) + " mm"; }
+    if ($("ex-plot") && tgtJob){ $("ex-e1").textContent = $("ex-e2").textContent = $("ex-e3").textContent = S("calculando objetivo…","computing target…"); }
+    else if ($("ex-plot") && frameN % 3 === 0){ const es = errStats(); $("ex-plot").innerHTML = plotErr(); $("ex-e1").textContent = fmt(lastRMSE*1000, 1) + " mm"; $("ex-e2").textContent = fmt(es.sum*1000, 1) + " mm"; $("ex-e3").textContent = fmt(es.mx*1000, 1) + " mm"; }
     if (!$("x-rmse")) return;
     $("x-rmse").textContent = fmt(lastRMSE, 4) + " m"; $("x-t").textContent = fmt(tSim, 1) + " s";
     if ($("x-floor")){ const fl = noiseFloor(), mr = measRMSE(); $("x-floor").textContent = fl == null ? "–" : "≈ " + fmt(fl*1000, 1) + " mm"; $("x-mrmse").textContent = mr == null ? "–" : fmt(mr, 4) + " m"; }
@@ -4145,12 +4257,25 @@ const EXR = ["ur5", "ned2", "irb120"];
 const exRobotPick = api => `<div style="margin:8px 0"><span class="tlabel">${S("Robot","Robot")}</span> <span class="seg">${EXR.map(r => `<button data-xrobot="${r}" class="${api.cfg.robot===r?"on":""}">${ROBOTS.MODELS[r].name}</button>`).join("")}</span></div>`;
 const exHow = (seq) => `<div class="note">${seq ? S("Pulsa <b>▶</b> en la barra superior para empezar. Cuando llegue, pulsa <b>Nuevo objetivo</b> para pasar al siguiente de la secuencia (parte de donde esté el objeto).","Press <b>▶</b> in the top bar to start. When it gets there, press <b>New target</b> to move on to the next one in the sequence (it starts from wherever the object is).")
   : S("Pulsa <b>▶</b> en la barra superior para empezar y <b>Nuevo objetivo</b> para otro.","Press <b>▶</b> in the top bar to start and <b>New target</b> for another one.")}</div>`;
+const exPath = () => `<p class="note">${S("Cada objetivo combina una deformación con un movimiento rígido (traslación y giro). Antes de aceptarlo se comprueba que cada brazo puede llegar de forma continua, sin saltos de configuración y con holgura respecto a sus límites articulares; si no, la parte rígida y después la deformación se reducen solas (con el Ned2, más pequeño, algunos objetivos salen más suaves). El controlador persigue el objetivo a lo largo de un camino de referencia corto (3 s) en lugar de todo el salto de golpe: con un salto grande el controlador puede dar un rodeo largo y llevar los brazos cerca de sus singularidades.","Each target combines a deformation with a rigid motion (translation and rotation). Before it is accepted the code checks that each arm can get there continuously, with no configuration jumps and with room left before its joint limits; if not, the rigid part and then the deformation shrink automatically (with the smaller Ned2 some targets come out gentler). The controller chases the target along a short reference path (3 s) instead of the whole jump at once: with a big jump the controller can take a long detour and bring the arms close to their singularities.")}</p>`;
 const exCtrl = api => `${api.errorHTML()}<h2>${S("Control","Control")}</h2>${api.gainSliders()}`;
 // perception: a camera {C} in front of the scene measures the servoed nodes; the control is computed in {C}
 const exCam = () => `<details class="adv" open><summary>${S("Percepción: la cámara {C}","Perception: the camera {C}")}</summary><p>${S("Una cámara RGB-D delante de la escena (dibujada con sus ejes {C}; el recuadro muestra lo que ve) mide los nodos servocontrolados. El controlador trabaja en el <b>marco de la cámara</b>: compara medidas y objetivos expresados en {C}, e<sub>C</sub> = s*<sub>C</sub> − s<sub>C</sub>, y usa Ĵ<sub>C</sub> = (I ⊗ R<sub>CW</sub><sup>⊺</sup>) Ĵ<sub>sh</sub>, porque la transformación cámara–robot {C}–{W} es conocida (calibración), igual que la unión rígida pinza–objeto (J<sub>gh</sub>). Los giros (v, ω) que se mandan a las pinzas siguen expresados en {W}.","An RGB-D camera in front of the scene (drawn with its axes {C}; the inset shows what it sees) measures the servoed nodes. The controller works in the <b>camera frame</b>: it compares measurements and targets expressed in {C}, e<sub>C</sub> = s*<sub>C</sub> − s<sub>C</sub>, and uses Ĵ<sub>C</sub> = (I ⊗ R<sub>CW</sub><sup>⊺</sup>) Ĵ<sub>sh</sub>, because the camera–robot transformation {C}–{W} is known (calibration), just like the rigid gripper–object link (J<sub>gh</sub>). The twists (v, ω) sent to the grippers are still expressed in {W}.")}</p>
   <p class="note">${S("Con calibración exacta el resultado es el mismo que en {W}: cambiar de marco solo gira el error y las filas de Ĵ por la misma rotación. El ruido de imagen y profundidad y el error de calibración están en «Más ajustes» (empiezan a cero).","With exact calibration the result is the same as in {W}: changing frame only rotates the error and the rows of Ĵ by the same rotation. Image and depth noise and the calibration error are under “More settings” (they start at zero).")}</p></details>`;
 const CAMP = { sense: true, camFrame: true, px: 0, depth: 0 };
 const exGroup = () => S("Ejemplos","Examples");
+// a deformation (per-gripper poses about the rest pose) followed by a rigid motion of the whole object about its centre:
+// rotation Rq and translation t. If an arm cannot reach it, the rigid part and the deformation shrink until both can.
+const X3 = new THREE.Vector3(1,0,0), Y3 = new THREE.Vector3(0,1,0);
+const qAx = (ax, deg) => new THREE.Quaternion().setFromAxisAngle(ax, THREE.MathUtils.degToRad(deg));
+function rigidGoal(ctx, local, yawDeg, t){
+  const make = (f, s) => { const Rq = qAx(Y3, f*yawDeg), tt = t.clone().multiplyScalar(f);
+    return local(s).map(b => ({ h: b.h.clone().sub(ctx.objCenter).applyQuaternion(Rq).add(ctx.objCenter).add(tt), R: Rq.clone().multiply(b.R) })); };
+  const ok = ps => ps.every((p, k) => ctx.reach(k, p.h, p.R));
+  for (const f of [1, .8, .6, .45, .3, .15]){ const ps = make(f, 1); if (ok(ps)) return ps; }    // shrink the rigid motion first
+  for (const s of [.75, .5, .3]){ const ps = make(0, s); if (ok(ps)) return ps; }                 // then the deformation
+  return make(0, .15);
+}
 const yRot = (deg, c, h) => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0), THREE.MathUtils.degToRad(deg)); return { R: q, h: h.clone().sub(c).applyQuaternion(q).add(c) }; };
 
 // 1 · a 3D beam standing on the ground, grasped at the top by one arm
@@ -4163,49 +4288,70 @@ mods.ex1 = makeAdv({ id: "ex1", chip: () => S("Ej. 1 · Viga","Ex. 1 · Beam"), 
 
 // 2 · two arms squeeze a ring (circular or square), then rotate it — a sequence of targets
 mods.ex2 = makeAdv({ id: "ex2", chip: () => S("Ej. 2 · Anillo","Ex. 2 · Ring"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
+  refTime: 3,
   preset: { ...CAMP, obj: "ring", arms: 2, task: "script", robot: "ur5", skin: true, mu: .02 },
   title: () => S("Ejemplo 2 · Apretar y girar un anillo", "Example 2 · Squeeze and rotate a ring"),
   script: (() => {
     const squeeze = (ctx, k, f) => { const g = ctx.grips[k], W = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest), dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(); return g.hRest.clone().addScaledVector(dir, f * W); };
+    const sq = (ctx, f) => ctx.grips.map((g, k) => ({ h: squeeze(ctx, k, f), R: new ctx.Q() }));
     return [
-      { label: () => S("Objetivo 1/4 · Apretar el anillo","Target 1/4 · Squeeze the ring"), goal: ctx => ctx.grips.map((g, k) => ({ h: squeeze(ctx, k, .12), R: new ctx.Q() })) },
-      { label: () => S("Objetivo 2/4 · Girarlo 30° apretado","Target 2/4 · Rotate it 30° while squeezed"), goal: ctx => ctx.grips.map((g, k) => yRot(30, ctx.objCenter, squeeze(ctx, k, .12))) },
-      { label: () => S("Objetivo 3/4 · Girarlo −20° y aflojar un poco","Target 3/4 · Rotate it −20° and loosen a little"), goal: ctx => ctx.grips.map((g, k) => yRot(-20, ctx.objCenter, squeeze(ctx, k, .06))) },
+      { label: () => S("Objetivo 1/4 · Apretar el anillo","Target 1/4 · Squeeze the ring"), goal: ctx => sq(ctx, .12) },
+      { label: () => S("Objetivo 2/4 · Girarlo 30° apretado y llevarlo arriba y hacia la cámara","Target 2/4 · Rotate it 30° while squeezed and carry it up and towards the camera"),
+        goal: ctx => rigidGoal(ctx, s => sq(ctx, .12*s), 30, new THREE.Vector3(0, .07, .07)) },
+      { label: () => S("Objetivo 3/4 · Girarlo −20°, aflojar un poco y desplazarlo a un lado","Target 3/4 · Rotate it −20°, loosen a little and shift it sideways"),
+        goal: ctx => rigidGoal(ctx, s => sq(ctx, .06*s), -20, new THREE.Vector3(.06, .03, -.03)) },
       { label: () => S("Objetivo 4/4 · Soltar y volver","Target 4/4 · Release and return"), goal: ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() })) }
     ];
   })(),
-  intro: api => `<p>${S("Un <b>anillo</b> (retícula 3D con un agujero) sujeto por dos brazos en sus lados. Hay una secuencia de cuatro objetivos: <b>apretarlo</b>, <b>girarlo</b> 30° apretado, girarlo −20° aflojando un poco y <b>soltarlo</b>. Cada objetivo es la forma que tendría el anillo (simulado) con las pinzas en esas poses, así que siempre es alcanzable.","A <b>ring</b> (3D lattice with a hole) held by two arms on its sides. There is a sequence of four targets: <b>squeeze</b> it, <b>rotate</b> it 30° while squeezed, rotate it −20° loosening a little, and <b>release</b> it. Each target is the shape the (simulated) ring would have with the grippers in those poses, so it is always reachable.")}</p>
+  intro: api => `<p>${S("Un <b>anillo</b> (retícula 3D con un agujero) sujeto por dos brazos en sus lados. Hay una secuencia de cuatro objetivos: <b>apretarlo</b>; <b>girarlo</b> 30° apretado mientras se <b>traslada</b> unos 10 cm; girarlo −20° aflojando un poco y desplazándolo a un lado; y <b>soltarlo</b>. Cada objetivo es la forma que tendría el anillo (simulado) con las pinzas en esas poses, así que siempre es alcanzable.","A <b>ring</b> (3D lattice with a hole) held by two arms on its sides. There is a sequence of four targets: <b>squeeze</b> it; <b>rotate</b> it 30° while squeezed as it is <b>carried</b> about 10 cm; rotate it −20° loosening a little and shifting it sideways; and <b>release</b> it. Each target is the shape the (simulated) ring would have with the grippers in those poses, so it is always reachable.")}</p>
     <div style="margin:8px 0"><span class="tlabel">${S("Anillo","Ring")}</span> <span class="seg"><button data-xobj="ring" class="${api.cfg.obj==="ring"?"on":""}">${S("circular","circular")}</button><button data-xobj="sqring" class="${api.cfg.obj==="sqring"?"on":""}">${S("cuadrado","square")}</button></span></div>
     <p class="note">${S("El anillo circular está hecho con la retícula: sus bordes son escalonados, pero la malla ligada (redondeada) lo hace parecer liso. Funciona igual que el cuadrado: el método solo necesita que cada fila de nodos tenga al menos 3.","The circular ring is made with the lattice: its edges are stepped, but the bound (rounded) mesh makes it look smooth. It works just like the square one: the method only needs every row of nodes to have at least 3.")}</p>
-    ${exRobotPick(api)}${exHow(true)}${exCtrl(api)}${exCam()}` });
+    ${exRobotPick(api)}${exHow(true)}${exPath()}${exCtrl(api)}${exCam()}` });
 
 // 3 · a belt shaped by two arms — a sequence of targets, with adjustable gravity
 mods.ex3 = makeAdv({ id: "ex3", chip: () => S("Ej. 3 · Cinta","Ex. 3 · Belt"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
-  preset: { ...CAMP, obj: "belt3", arms: 2, task: "script", robot: "ur5", grav: .2, skin: true, mu: .02, nServo: 8 },
+  preset: { ...CAMP, obj: "belt3", arms: 2, task: "script", robot: "ur5", grav: .2, skin: true, mu: .05, nServo: 8 },
   dims: { belt3: { n: [31, 5, 3], sp: [22, 20, 6] } },
   title: () => S("Ejemplo 3 · Una cinta con dos brazos", "Example 3 · A belt with two arms"),
+  camElev: .9, camDist: .75, refTime: 3,                                  // the camera looks down at about 40°, so it sees the belt's wide face
+  servoPick: L => {                               // 8 nodes on the top face (visible from the camera): 5 on the front edge, 3 on the back edge
+    const k = L.nz - 1, out = [5, 10, 15, 20, 25].map(i => L.at(i, L.ny - 1, k)).concat([8, 15, 22].map(i => L.at(i, 0, k)));
+    return out;
+  },
   script: (() => {
     const closer = (ctx, k, f) => { const g = ctx.grips[k], dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(), L = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest); return g.hRest.clone().addScaledVector(dir, f * L); };
-    const rot = (ax, deg, h) => ({ R: new THREE.Quaternion().setFromAxisAngle(ax, THREE.MathUtils.degToRad(deg)), h });
-    const X = new THREE.Vector3(1,0,0), Y = new THREE.Vector3(0,1,0);
+    // deformation about the rest pose: ends closer (sag), the whole belt rolled about its long axis, ends twisted/curved in opposite senses, one end lifted
+    const belt = (ctx, o) => s => ctx.grips.map((g, k) => {
+      const sg = k ? -1 : 1, h = closer(ctx, k, o.cl ?? .03);
+      if (k) h.y += s*(o.lift || 0);
+      return { h, R: qAx(X3, s*((o.roll || 0) + sg*(o.tw || 0))).multiply(qAx(Y3, s*sg*(o.cv || 0))) };
+    });
     return [
-      { label: () => S("Objetivo 1/4 · Acercar los extremos (comba)","Target 1/4 · Bring the ends closer (sag)"), goal: ctx => ctx.grips.map((g, k) => ({ h: closer(ctx, k, .08), R: new ctx.Q() })) },
-      { label: () => S("Objetivo 2/4 · Torcerla un poco: girar los extremos en sentidos opuestos","Target 2/4 · Twist it a little: turn the ends in opposite directions"), goal: ctx => ctx.grips.map((g, k) => rot(X, k ? -20 : 20, closer(ctx, k, .08))) },
-      { label: () => S("Objetivo 3/4 · Curvarla (girar alrededor de la vertical) y levantar un extremo","Target 3/4 · Curve it (turn about the vertical) and lift one end"), goal: ctx => ctx.grips.map((g, k) => { const t = rot(Y, k ? -15 : 15, closer(ctx, k, .08)); if (k) t.h.y += .05; return t; }) },
-      { label: () => S("Objetivo 4/4 · Volver a reposo","Target 4/4 · Back to rest"), goal: ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() })) }
+      { label: () => S("Objetivo 1/5 · Combarla y girarla 30° sobre su eje, hacia la cámara","Target 1/5 · Let it sag and roll it 30° about its axis, towards the camera"),
+        goal: ctx => rigidGoal(ctx, belt(ctx, { roll: 30 }), 0, new THREE.Vector3()) },
+      { label: () => S("Objetivo 2/5 · Llevarla: subirla y acercarla a la cámara girándola 20° sobre la vertical","Target 2/5 · Carry it: lift it and bring it towards the camera, turning it 20° about the vertical"),
+        goal: ctx => rigidGoal(ctx, belt(ctx, { roll: 30 }), 20, new THREE.Vector3(0, .07, .06)) },
+      { label: () => S("Objetivo 3/5 · Torcerla: girar los extremos en sentidos opuestos","Target 3/5 · Twist it: turn the ends in opposite directions"),
+        goal: ctx => rigidGoal(ctx, belt(ctx, { roll: 30, tw: 20 }), 20, new THREE.Vector3(0, .07, .06)) },
+      { label: () => S("Objetivo 4/5 · Curvarla, levantar un extremo y desplazarla hacia el otro lado","Target 4/5 · Curve it, lift one end and move it the other way"),
+        goal: ctx => rigidGoal(ctx, belt(ctx, { roll: 25, cv: 15, lift: .05 }), -15, new THREE.Vector3(.05, .03, -.03)) },
+      { label: () => S("Objetivo 5/5 · Volver a reposo","Target 5/5 · Back to rest"), goal: ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() })) }
     ];
   })(),
-  intro: api => `<p>${S("Una <b>cinta</b>: larga, con una anchura visible y muy fina (retícula 3D de 31 × 5 × 3 nodos, unos 66 × 8 × 1,2 cm). Cada extremo lo sujeta una pinza por toda su sección. Hay una secuencia de cuatro objetivos: combarla, <b>torcerla</b> un poco, curvarla levantando un extremo y volver. Se servocontrolan 8 nodos repartidos por la cinta.","A <b>belt</b>: long, with a visible width and very thin (3D lattice of 31 × 5 × 3 nodes, about 66 × 8 × 1.2 cm). Each end is held by a gripper across its whole section. There is a sequence of four targets: let it sag, <b>twist</b> it a little, curve it lifting one end, and back. 8 nodes spread along the belt are servoed.")}</p>
+  intro: api => `<p>${S("Una <b>cinta</b>: larga, con una anchura visible y muy fina (retícula 3D de 31 × 5 × 3 nodos, unos 66 × 8 × 1,2 cm). Cada extremo lo sujeta una pinza por toda su sección. Hay una secuencia de cinco objetivos que combinan <b>deformación</b> y <b>movimiento rígido</b> (traslación y giro): combarla y girarla sobre su eje para que la cámara vea su cara ancha; llevarla (subirla, acercarla y girarla); <b>torcerla</b>; curvarla levantando un extremo mientras se desplaza; y volver. Se servocontrolan 8 nodos de la cara superior, la que ve la cámara (5 en el borde delantero y 3 en el trasero).","A <b>belt</b>: long, with a visible width and very thin (3D lattice of 31 × 5 × 3 nodes, about 66 × 8 × 1.2 cm). Each end is held by a gripper across its whole section. There is a sequence of five targets that combine <b>deformation</b> and <b>rigid motion</b> (translation and rotation): let it sag and roll it about its axis so the camera sees its wide face; carry it (lift, bring closer, turn); <b>twist</b> it; curve it lifting one end while it moves; and back. 8 nodes on the top face, the one the camera sees, are servoed (5 on the front edge and 3 on the back edge).")}</p>
     ${sliderHTML("ex3-grav", S("gravedad","gravity"), 0, 1, .05, api.cfg.grav)}
-    ${exRobotPick(api)}${exHow(true)}${exCtrl(api)}${exCam()}`,
+    <p class="note">${S("La cámara mira desde arriba (unos 40°) para ver la cara ancha de la cinta, y los 8 nodos servocontrolados están en esa cara. El amortiguamiento empieza en μ = 0,05: rodar los dos extremos a la vez alrededor del eje largo mueve poco los nodos (palanca de solo 4 cm, la media anchura), así que es una dirección débil de Ĵ; con poco amortiguamiento el controlador deriva por ella y algún brazo acaba en un límite articular.","The camera looks down (about 40°) to see the belt's wide face, and the 8 servoed nodes are on that face. Damping starts at μ = 0.05: rolling both ends together about the long axis moves the nodes very little (a lever of only 4 cm, half the width), so it is a weak direction of Ĵ; with little damping the controller drifts along it and an arm ends up at a joint limit.")}</p>
+    ${exRobotPick(api)}${exHow(true)}${exPath()}${exCtrl(api)}${exCam()}`,
   introBind: api => { const el = $("ex3-grav"); if (el){ el.oninput = () => { $("ex3-grav-v").textContent = el.value; api.setGrav(+el.value); }; el.onchange = () => { api.reset(); api.newTarget(); api.renderUI(); }; } } });
 
-let EX4N = 3;     // servoed nodes in example 4 (1 or 3)
+let EX4N = 1, EX4C = null;     // servoed nodes in example 4 (1 or 3) and the chosen (clicked) centre node
 // 4 · a large cloth held by a person (unmodelled disturbance) and a robot
 mods.ex4 = makeAdv({ id: "ex4", chip: () => S("Ej. 4 · Tela y persona","Ex. 4 · Cloth and person"), robots: true, person: true, group: exGroup, robotChoices: EXR,
   preset: { ...CAMP, obj: "cloth", arms: 1, task: "hold", robot: "ur5", grav: .5, skin: true, pert: .04, lambda: 3.5, mu: .03, transOnly: true },
-  approach: new THREE.Vector3(1, 0, 0),           // the arm stands to the side of the cloth, not behind it
-  servoPick: L => { const mi = (L.nx - 1) >> 1, mj = (L.ny - 1) >> 1; return EX4N === 1 ? [L.at(mi, mj, 0)] : [L.at(mi - 3, mj, 0), L.at(mi, mj, 0), L.at(mi + 3, mj, 0)]; },
+  approach: new THREE.Vector3(.6, .5, -.8),       // the arm reaches the corner from above and behind, clear of the hanging cloth
+  servoPick: L => { const c = EX4C != null && L.ijkOf[EX4C] ? L.ijkOf[EX4C] : [(L.nx - 1) >> 1, (L.ny - 1) >> 1, 0], [mi, mj] = c;
+    return EX4N === 1 ? [L.at(mi, mj, 0)] : [L.at(mi - 3, mj, 0), L.at(mi, mj, 0), L.at(mi + 3, mj, 0)].filter(q => q >= 0); },
+  servoClick: (q, L) => { EX4C = q; const [mi, mj] = L.ijkOf[q]; return EX4N === 1 ? [q] : [L.at(mi - 3, mj, 0), q, L.at(mi + 3, mj, 0)]; },
   dims: { cloth: { n: [17, 17, 1], sp: [55, 55, 0] } }, clothY: 1.02,
   title: () => S("Ejemplo 4 · Una tela entre una persona y un robot", "Example 4 · A cloth between a person and a robot"),
   intro: api => `<p>${S("Una tela grande que cuelga por la gravedad. Una <b>persona</b> sujeta una esquina y la mueve a ratos (se mueve un poco, se para unos segundos, vuelve a moverse); el <b>robot</b> sujeta la otra. El objetivo es mantener los nodos servocontrolados donde estaban al empezar.","A large cloth hanging under gravity. A <b>person</b> holds one corner and moves it now and then (moves a little, stops for a few seconds, moves again); the <b>robot</b> holds the other. The goal is to keep the servoed nodes where they were at the start.")}</p>
@@ -4213,7 +4359,8 @@ mods.ex4 = makeAdv({ id: "ex4", chip: () => S("Ej. 4 · Tela y persona","Ex. 4 �
     <p>${S("Para el controlador, la mano de la persona son nodos <b>anclados</b>: el modelo cree que no se mueven. Sus movimientos son una <b>perturbación no modelada</b>, y el robot reacciona con la misma ley proporcional de siempre, u = α Ĵ<sup>+</sup> e, sin MPC.","For the controller, the person's hand is <b>anchored</b> nodes: the model believes they do not move. Their motions are an <b>unmodelled disturbance</b>, and the robot reacts with the same proportional law as always, u = α Ĵ<sup>+</sup> e, with no MPC.")}</p>
     ${sliderHTML("ex4-pert", S("amplitud del movimiento de la persona (cm)","person's motion amplitude (cm)"), 0, 10, 1, Math.round(api.cfg.pert*100))}
     <div style="margin:6px 0"><span class="tlabel">${S("Reacción del robot","Robot reaction")}</span> <span class="seg"><button id="ex4-on" class="${!api.cfg.noCtrl?"on":""}">${S("reacciona","reacts")}</button><button id="ex4-off" class="${api.cfg.noCtrl?"on":""}">${S("quieto (para comparar)","still (to compare)")}</button></span></div>
-    <div style="margin:6px 0"><span class="tlabel">${S("Nodos servocontrolados","Servoed nodes")}</span> <span class="seg"><button id="ex4-n1" class="${EX4N===1?"on":""}">1</button><button id="ex4-n3" class="${EX4N===3?"on":""}">3</button></span></div>
+    <div style="margin:6px 0"><span class="tlabel">${S("Nodos servocontrolados","Servoed nodes")}</span> <span class="seg"><button id="ex4-n1" class="${EX4N===1?"on":""}">1</button><button id="ex4-n3" class="${EX4N===3?"on":""}">3</button></span> <span class="seg"><button id="ex4-c">${S("volver al centro","back to the centre")}</button></span></div>
+    <div class="callout yellow">${S("<b>Elige el nodo servocontrolado:</b> haz clic en cualquier punto de la tela (con «Girar vista» activo) y el robot pasa a mantener ese nodo. Prueba uno cerca de la persona, uno abajo o uno junto a la pinza.","<b>Choose the servoed node:</b> click anywhere on the cloth (with “Rotate view” active) and the robot switches to holding that node. Try one near the person, one at the bottom or one next to the gripper.")}</div>
     <p class="note">${S("Con 3 nodos (9 coordenadas) y solo la posición de la pinza (3 grados de libertad) hay más ecuaciones que entradas (n > m en la Tabla II del tutorial): tras cada movimiento de la persona el robot reduce el error, pero queda un residuo que ninguna posición de la pinza puede anular. Con 1 nodo (n = m = 3) el error sí vuelve casi a cero en cada pausa.","With 3 nodes (9 coordinates) and only the gripper position (3 degrees of freedom) there are more equations than inputs (n > m in Table II of the tutorial): after each move of the person the robot reduces the error, but a residual remains that no gripper position can cancel. With 1 node (n = m = 3) the error does go back almost to zero in each pause.")}</p>
     ${exRobotPick(api)}${exCtrl(api)}${exCam()}
     <div class="note">${S("Pulsa <b>▶</b> para que la persona empiece a moverse. Compara el error con el robot reaccionando y quieto.","Press <b>▶</b> for the person to start moving. Compare the error with the robot reacting and still.")}</div>`,
@@ -4223,6 +4370,7 @@ mods.ex4 = makeAdv({ id: "ex4", chip: () => S("Ej. 4 · Tela y persona","Ex. 4 �
     if ($("ex4-off")) $("ex4-off").onclick = () => { api.cfg.noCtrl = true; api.renderUI(); };
     if ($("ex4-n1")) $("ex4-n1").onclick = () => { if (EX4N !== 1){ EX4N = 1; api.repickServo(); } };
     if ($("ex4-n3")) $("ex4-n3").onclick = () => { if (EX4N !== 3){ EX4N = 3; api.repickServo(); } };
+    if ($("ex4-c")) $("ex4-c").onclick = () => { EX4C = null; api.repickServo(); };
   } });
 
 

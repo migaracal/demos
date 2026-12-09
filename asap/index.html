@@ -1707,7 +1707,7 @@ function toast(msg, ms = 3200){
 function sliderHTML(id, label, min, max, step, val, unit = ""){
   return `<div class="slider"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}"><span class="v" id="${id}-v">${val}${unit}</span></div>`;
 }
-const mods = {};
+const mods = {}; window.__mods = mods;
 let active = null;
 const TABS = /*TABS*/["single", "deriv", "chain", "lattice", "control", "multi", "robots", "theory"];
 const GUIDED = /*GUIDED*/false;     // guided explainer: steps with sub-steps and Previous / Next navigation
@@ -4563,17 +4563,44 @@ const SKIN = (() => {
 //  constant ASAP Jacobian, damped pseudo-inverse P control, object simulated with ARAP
 // ======================================================================
 const LIN = (function(){
+  // sparse SPD solver: reverse Cuthill–McKee reordering + envelope (skyline) Cholesky. A lattice is a long, thin graph,
+  // so after reordering every row of L only reaches a few dozen columns back: factor and solves cost O(m·b), not O(m²)/O(m³)
   function cholesky(A, m){
-    const L = new Float64Array(m*m);
-    for (let i = 0; i < m; i++) for (let j = 0; j <= i; j++){
-      let s = A[i*m+j]; for (let k = 0; k < j; k++) s -= L[i*m+k]*L[j*m+k];
-      if (i === j){ if (s <= 1e-12) return null; L[i*m+i] = Math.sqrt(s); } else L[i*m+j] = s / L[j*m+j];
+    const adj = [...Array(m)].map(() => []);
+    for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) if (i !== j && A[i*m+j] !== 0) adj[i].push(j);
+    const deg = adj.map(a => a.length), seen = new Uint8Array(m), order = [];
+    while (order.length < m){
+      // start each component from a pseudo-peripheral node (end of a BFS from its min-degree node)
+      let s = -1; for (let i = 0; i < m; i++) if (!seen[i] && (s < 0 || deg[i] < deg[s])) s = i;
+      for (let rep = 0; rep < 2; rep++){
+        const lv = new Int32Array(m).fill(-1), Q = [s]; lv[s] = 0; let last = s;
+        for (let h = 0; h < Q.length; h++){ const u = Q[h]; for (const v of adj[u]) if (!seen[v] && lv[v] < 0){ lv[v] = lv[u] + 1; Q.push(v); if (lv[v] > lv[last] || (lv[v] === lv[last] && deg[v] < deg[last])) last = v; } }
+        s = last;
+      }
+      const Q = [s]; seen[s] = 1;
+      for (let h = 0; h < Q.length; h++){ const nb = adj[Q[h]].filter(v => !seen[v]).sort((a, b) => deg[a] - deg[b]); for (const v of nb){ seen[v] = 1; Q.push(v); } }
+      order.push(...Q);
     }
-    return L;
+    order.reverse();
+    const inv = new Int32Array(m); order.forEach((o, k) => inv[o] = k);
+    const first = new Int32Array(m), rows = new Array(m);
+    for (let i = 0; i < m; i++){ let f = i; for (const j of adj[order[i]]) f = Math.min(f, inv[j]); first[i] = f; }
+    for (let i = 0; i < m; i++){
+      const fi = first[i], ri = new Float64Array(i - fi + 1), oi = order[i]; rows[i] = ri;
+      for (let j = fi; j <= i; j++){
+        let s = A[oi*m + order[j]];
+        const rj = rows[j], fj = first[j], k0 = Math.max(fi, fj);
+        for (let k = k0; k < j; k++) s -= ri[k - fi]*rj[k - fj];
+        if (j === i){ if (s <= 1e-12) return null; ri[i - fi] = Math.sqrt(s); } else ri[j - fi] = s / rj[j - fj];
+      }
+    }
+    return { order, first, rows, y: new Float64Array(m) };
   }
   function cholSolve(L, m, b){
-    for (let i = 0; i < m; i++){ let s = b[i]; for (let k = 0; k < i; k++) s -= L[i*m+k]*b[k]; b[i] = s / L[i*m+i]; }
-    for (let i = m-1; i >= 0; i--){ let s = b[i]; for (let k = i+1; k < m; k++) s -= L[k*m+i]*b[k]; b[i] = s / L[i*m+i]; }
+    const { order, first, rows, y } = L;
+    for (let i = 0; i < m; i++){ const ri = rows[i], fi = first[i]; let s = b[order[i]]; for (let k = fi; k < i; k++) s -= ri[k - fi]*y[k]; y[i] = s / ri[i - fi]; }
+    for (let i = m-1; i >= 0; i--){ const ri = rows[i], fi = first[i], x = y[i] / ri[i - fi]; y[i] = x; for (let k = fi; k < i; k++) y[k] -= ri[k - fi]*x; }
+    for (let i = 0; i < m; i++) b[order[i]] = y[i];
     return b;
   }
   function extractRotation(A, q){
@@ -5027,6 +5054,7 @@ function makeAdv(opt){
     return J.map(row => grips.flatMap((g, k) => Jgs[k][0].map((_, j) => { let s = 0; for (let c = 0; c < 6; c++) s += row[6*k+c]*Jgs[k][c][j]; return s; })));
   }
   M.analysisData = () => {
+    runTargetJob(1e9);
     if (!servo.length || !target.length) return null;
     const e = []; servo.forEach((s, a) => { const v = target[a].clone().sub(P3(p, s)); e.push(v.x, v.y, v.z); });   // e = s* - s
     if (ROB && grips[0].robot.model.under){
@@ -5047,10 +5075,10 @@ function makeAdv(opt){
   function gauss(){ let u = 0, v = 0; while (u === 0) u = Math.random(); while (v === 0) v = Math.random(); return Math.sqrt(-2*Math.log(u)) * Math.cos(2*Math.PI*v); }
   function newCalDir(){ const r = () => new V(gauss(), gauss(), gauss()).normalize(); calDir = { ax: r(), tr: r() }; }
   function camPose(){
-    const size = objSize(), D = Math.max(ROB ? .8 : 1.2, 1.5*size);
+    const size = objSize(), D = opt.camDist || Math.max(ROB ? .8 : 1.2, 1.5*size);
     // aim at the object's current centroid (a hanging cloth is well below its flat rest pose)
     const aim = objCenter.clone(); if (p && p.length === 3*n){ aim.set(0,0,0); for (let q = 0; q < n; q++) aim.add(P3(p, q)); aim.multiplyScalar(1/n); }
-    const pos = aim.clone().add(new V(0, .35*D, D)), m = new THREE.Matrix4().lookAt(pos, aim, new V(0,1,0));
+    const el = opt.camElev ?? .35, pos = aim.clone().add(new V(0, el*D, D)), m = new THREE.Matrix4().lookAt(pos, aim, new V(0,1,0));
     const R = new THREE.Quaternion().setFromRotationMatrix(m);       // camera looks along its −z (three.js convention)
     camNom = { p: pos, R, D };
     if (!calDir) newCalDir();
@@ -5078,7 +5106,7 @@ function makeAdv(opt){
   // e_{k+1} = (1 − a) e_k + a n_k with a = αΔt, whose stationary variance is σ² a/(2 − a)
   function noiseFloor(){
     if (!cfg.sense || !camNom) return null;
-    const z = camNom.D * Math.hypot(1, .35), sl = cfg.px*z/CAM.f, sz = (cfg.depth/1000)*z*z;
+    const z = camNom.D * Math.hypot(1, opt.camElev ?? .35), sl = cfg.px*z/CAM.f, sz = (cfg.depth/1000)*z*z;
     const se = Math.sqrt((2*sl*sl + sz*sz)/3), a = cfg.lambda*T, nn = 3*servo.length, r = Math.min(nn, 6*grips.length);
     return Math.sqrt(3) * se * Math.sqrt(a/(2-a)) * Math.sqrt(r/nn);
   }
@@ -5087,16 +5115,16 @@ function makeAdv(opt){
       camViz = new THREE.Group(); M.scene.add(camViz);
       const body = new THREE.Mesh(new THREE.BoxGeometry(.09, .06, .05), new THREE.MeshStandardMaterial({ color: 0x2b3440 })); camViz.add(body);
       const lens = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .03, 16), new THREE.MeshStandardMaterial({ color: 0x111111 })); lens.rotation.x = Math.PI/2; lens.position.z = -.035; camViz.add(lens);
-      const L = .28, hw = L*CAM.W/2/CAM.f, hh = L*CAM.H/2/CAM.f, P = [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]], pts = [];
+      const L = .12, hw = L*CAM.W/2/CAM.f, hh = L*CAM.H/2/CAM.f, P = [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]], pts = [];
       P.forEach(([x, y], i) => { pts.push(0,0,0, x,y,-L); const [x2, y2] = P[(i+1)%4]; pts.push(x,y,-L, x2,y2,-L); });
-      const fr = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x2b3440, transparent: true, opacity: .5 }));
+      const fr = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x2b3440, transparent: true, opacity: .35 }));
       fr.geometry.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)); camViz.add(fr);
     }
     camViz.visible = cfg.sense;
     if (cfg.sense && camTrue){ camViz.position.copy(camTrue.p); camViz.quaternion.copy(camTrue.R); }
     if (opt.frames){
       if (!camViz.userData.ax){
-        const ax = new THREE.AxesHelper(.18); camViz.add(ax); camViz.userData.ax = ax;
+        const ax = new THREE.AxesHelper(.12); camViz.add(ax); camViz.userData.ax = ax;
         const wl = new THREE.AxesHelper(.25); M.scene.add(wl); camViz.userData.w = wl;
         camViz.userData.lc = makeLabel(M.scene, "{C}", "#1f2933", .07); camViz.userData.lw = makeLabel(M.scene, "{W}", "#1f2933", .07);
       }
@@ -5124,14 +5152,15 @@ function makeAdv(opt){
     const J = computeJhat(), m = J[0].length;
     if (cfg.transOnly) J.forEach(row => { for (let c = 0; c < m; c++) if (c % 6 >= 3) row[c] = 0; });   // position-only control (keep the gripper's orientation)
     const sMeas = measure();                       // what the controller sees (exact positions, or the simulated camera)
+    const tgt = refTarget();                    // the target, or the point of the reference path at this time
     const e = [];
     if (cfg.sense && cfg.camFrame && camNom){
       // control in the camera frame {C}: s_C = R_CWᵀ(s_W − t), targets likewise, and Ĵ_C = (I ⊗ R_CWᵀ) Ĵ_W — the gripper
       // twists stay in the robot/world frame, whose transformation to the camera is known (calibration)
       const Ri = camNom.R.clone().invert(), Mr = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(Ri)).elements;   // column-major
-      servo.forEach((s, a) => { const v = toCam(camNom, target[a]).sub(toCam(camNom, sMeas[a])); e.push(v.x, v.y, v.z);
+      servo.forEach((s, a) => { const v = toCam(camNom, tgt[a]).sub(toCam(camNom, sMeas[a])); e.push(v.x, v.y, v.z);
         for (let c = 0; c < m; c++){ const w = [J[3*a][c], J[3*a+1][c], J[3*a+2][c]]; for (let r = 0; r < 3; r++) J[3*a+r][c] = Mr[r]*w[0] + Mr[3+r]*w[1] + Mr[6+r]*w[2]; } });
-    } else servo.forEach((s, a) => { const v = target[a].clone().sub(sMeas[a]); e.push(v.x, v.y, v.z); });
+    } else servo.forEach((s, a) => { const v = tgt[a].clone().sub(sMeas[a]); e.push(v.x, v.y, v.z); });
     const VMAX = ROB ? .08 : .12, WMAX = THREE.MathUtils.degToRad(30);
     if (ROB && grips[0].robot.model.under){
       // arms with fewer than 6 DoF: control the joints directly with the effective Jacobian Ĵ_eff = [Ĵ^(k) J_g^(k)(q)]
@@ -5208,12 +5237,23 @@ function makeAdv(opt){
       return { h: g.hRest.clone().add(off), R: qRot(rnd().multiplyScalar(THREE.MathUtils.degToRad(D.rot))).multiply(ps.R) };
     });
   }
+  const TGT = { steps: 12, it: 5, max: 900, tol: 5e-8 };
+  let tgtJob = null, refSnaps = null;
+  // optional reference path (opt.refTime seconds): the controller chases intermediate shapes s*(t) that end at the target,
+  // instead of the whole jump at once — a large jump can make it take a long detour through the arms' singularities
+  function refTarget(){
+    if (!opt.refTime || !refSnaps || refSnaps.length < 2 || cfg.task !== "script") return target;
+    const u = Math.min(1, tSim / opt.refTime) * (refSnaps.length - 1), i = Math.min(refSnaps.length - 2, Math.floor(u)), w = u - i;
+    return refSnaps[i].map((v, a) => v.clone().lerp(refSnaps[i+1][a], w));
+  }
+  M._TGT = TGT; M._tgt = () => target.map(v => [v.x, v.y, v.z]); M._goal = () => { newTarget(); runTargetJob(1e9); };
   function newTarget(){
+    tgtJob = null; refSnaps = null;
     if (!servo.length){ target = []; return; }
     if (cfg.task === "hold"){ target = servo.map(s => P3(p, s)); tSim = 0; hist = []; return; }   // keep the current shape against disturbances
     let goal = null;
     if (cfg.task === "script" && opt.script){
-      const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion };
+      const ctx = { grips, objCenter, poses: curPoses(), V, Q: THREE.Quaternion, reach: (k, h, R) => !ROB || reachPath(grips[k], h, R) };
       goal = opt.script[phase].goal(ctx);
     }
     if (!goal)
@@ -5229,14 +5269,36 @@ function makeAdv(opt){
       goal = cand; break;
     }
     if (!goal){ toast(S("No encontré un objetivo alcanzable por los robots: prueba otra dificultad.","Could not find a target the robots can reach: try another difficulty.")); target = servo.map(s => P3(p, s)); return; }
-    const pp = p.slice(), qs = quats.map(q => q.slice()), start = curPoses(), steps = 30;
+    // the target is the equilibrium of the simulated object with the grippers at the goal poses. Reaching it takes a few
+    // hundred ARAP iterations, so it is computed in the background, a slice per frame, and the page never freezes
+    tgtJob = targetGen(goal); target = []; lastRMSE = 0;
+  }
+  function* targetGen(goal){
+    const pp = p.slice(), qs = quats.map(q => q.slice()), start = curPoses(), steps = TGT.steps;
+    const snaps = [servo.map(s => P3(p, s))];
     for (let st = 1; st <= steps; st++){
       const poses = start.map((s0, k) => ({ h: s0.h.clone().lerp(goal[k].h, st/steps), R: s0.R.clone().slerp(goal[k].R, st/steps) }));
-      placeAll(pp, poses); arapSolve(pp, qs, 6);
+      placeAll(pp, poses); arapSolve(pp, qs, TGT.it); snaps.push(servo.map(s => P3(pp, s))); yield;
     }
-    if (gHalf > 0) arapConverge(pp, qs, 900, 1e-9);
-    target = servo.map(s => P3(pp, s));
-    tSim = 0; hist = [];
+    refSnaps = snaps;
+    let prev = pp.slice();
+    for (let it = 0; it < TGT.max; it += 5){
+      arapSolve(pp, qs, 5);
+      let dmax = 0; for (let i = 0; i < pp.length; i++){ const dd = Math.abs(pp[i] - prev[i]); if (dd > dmax) dmax = dd; prev[i] = pp[i]; }
+      if (dmax < TGT.tol) break;
+      yield;
+    }
+    const fin = servo.map(s => P3(pp, s)); refSnaps[refSnaps.length-1] = fin;
+    return fin;
+  }
+  // advance the background target computation for at most `budget` ms
+  function runTargetJob(budget){
+    if (!tgtJob) return;
+    const t0 = performance.now();
+    while (performance.now() - t0 < budget){
+      const r = tgtJob.next();
+      if (r.done){ tgtJob = null; target = r.value; tSim = 0; hist = []; return; }
+    }
   }
 
   // ---------------- robots ----------------
@@ -5343,9 +5405,42 @@ function makeAdv(opt){
     return q;
   }
   let lastIkWhy = "";
+  M._arapIt = () => { const pp = p.slice(), qs = quats.map(q => q.slice()); const t = performance.now(); arapSolve(pp, qs, 50); return [(performance.now() - t)/50, fIdx.length, edgesA.length]; };
+  // clearance test: smallest distance from the free nodes to the arm's links (joint-to-joint segments, tool excluded)
+  M._clear = () => grips.map(g => {
+    if (!g.robot) return null;
+    const F = g.robot.model.frames(g.robot.q).map(A => new V(A[3], A[7], A[11]).applyMatrix4(g.robot.Tb));
+    let best = 1e9, at = -1;
+    for (let q = 0; q < n; q++){ if (role[q] !== 0) continue; const x = P3(p, q); if (x.distanceTo(g.h) < .1) continue;
+      for (let i = 0; i + 1 < F.length; i++){ const a = F[i], b = F[i+1], ab = b.clone().sub(a), t = Math.max(0, Math.min(1, x.clone().sub(a).dot(ab) / Math.max(1e-12, ab.lengthSq()))); const d = a.clone().addScaledVector(ab, t).distanceTo(x); if (d < best){ best = d; at = i; } } }
+    return [+best.toFixed(3), at, F.length];
+  });
+  M._opt = opt;
+  M._clear2 = (ex = .06) => robotViz.slice(0, grips.length).map((rv, k) => {
+    if (!rv.mesh) return null; const g = grips[k]; rv.mesh.root.updateMatrixWorld(true);
+    const X = []; for (let q = 0; q < n; q++) if (role[q] === 0){ const x = P3(p, q); if (x.distanceTo(g.h) > ex) X.push(x); }
+    const out = []; let part = 0;
+    rv.mesh.root.traverse(o => { if (!o.isMesh) return; const pa = o.geometry.attributes.position, v = new V(); let best = 1e9;
+      for (let i = 0; i < pa.count; i += 3){ v.fromBufferAttribute(pa, i).applyMatrix4(o.matrixWorld); for (const x of X){ const d = v.distanceToSquared(x); if (d < best) best = d; } }
+      out.push([part++, +Math.sqrt(best).toFixed(3)]); });
+    return out;
+  });
   M._setupTime = () => { const t = performance.now(); const e = setup(); return [performance.now() - t, e]; };
   M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE });
   function reachable(g, h, R){ return !!ikFor(g, h, R, g.robot.q); }
+  // a goal is usable only if the arm can get there continuously: IK along the straight path from the current gripper pose,
+  // each waypoint seeded with the previous one, without joint jumps and keeping a little room from the joint limits
+  function reachPath(g, h, R, N = 10){
+    const m = g.robot.model; let q = g.robot.q;
+    for (let s = 1; s <= N; s++){
+      const hs = g.h.clone().lerp(h, s/N), Rs = g.R.clone().slerp(R, s/N), q2 = ikFor(g, hs, Rs, q);
+      if (!q2 || q2.some((v, i) => Math.abs(v - q[i]) > .4)) return false;
+      if (m.lo && q2.some((v, i) => Math.min(v - m.lo[i], m.hi[i] - v) < .3)) return false;
+      q = q2;
+    }
+    // and a little margin around the goal, so the transient can overshoot it
+    return [[.02,0,0],[-.02,0,0],[0,.02,0],[0,-.02,0],[0,0,.02],[0,0,-.02]].every(dv => !!ikFor(g, h.clone().add(new V(...dv)), R, q));
+  }
 
   // keep the viewing direction, adapt the distance to the object's size (and the arms around it)
   function fitView(){
@@ -5372,6 +5467,21 @@ function makeAdv(opt){
     for (let k = 0; k < 4; k++){ const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({ color: GCOL[k], transparent: true, opacity: .28, depthWrite: false })); b.visible = false; M.scene.add(b); gBoxes.push(b); }
     const el = renderer.domElement;
     el.addEventListener("pointerdown", onDown); el.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
+    // optional: in the view tool, a click (no drag) near a free node makes it the servoed node (opt.servoClick)
+    if (opt.servoClick){
+      let d0 = null;
+      el.addEventListener("pointerdown", e => { d0 = (active === M && tool === "orbit") ? { x: e.clientX, y: e.clientY } : null; });
+      el.addEventListener("pointerup", e => {
+        if (!d0 || active !== M || Math.hypot(e.clientX - d0.x, e.clientY - d0.y) > 5) return; d0 = null;
+        const r = el.getBoundingClientRect(); let best = -1, bd = 22;          // nearest free node on screen, within 22 px
+        for (let q = 0; q < n; q++){ if (role[q] !== 0) continue; const v = P3(p, q).project(M.camera); if (v.z > 1) continue;
+          const d = Math.hypot(r.left + (v.x+1)/2*r.width - e.clientX, r.top + (1-v.y)/2*r.height - e.clientY); if (d < bd){ bd = d; best = q; } }
+        if (best < 0) return;
+        const ns = opt.servoClick(best, { ijkOf, nx, ny, nz, at, role }).filter(q => q >= 0 && role[q] === 0);
+        if (!ns.length) return;
+        servo = ns; newTarget(); renderIfActive();
+      });
+    }
     if (!buildLattice()) return;
     const err = setup(); if (err){ console.warn(err); return; }
     reset(); newTarget(); buildSkin();
@@ -5525,10 +5635,11 @@ function makeAdv(opt){
   // ---------------- per frame ----------------
   M.tick = function(dt){
     if (!p) return;
+    if (tgtJob) runTargetJob(28);
     let steps = 1;
     if (ctrlOn){ simAcc += (dt || 1/60)*cfg.speed; steps = Math.floor(simAcc/T); simAcc -= steps*T; if (steps > 8){ steps = 8; simAcc = 0; } } else simAcc = 0;
     for (let s = 0; s < steps; s++){
-      if (ctrlOn){ if (!cfg.noCtrl) controlStep(); tSim += T; if (opt.person) perturb(tSim); }
+      if (ctrlOn && !tgtJob){ if (!cfg.noCtrl) controlStep(); tSim += T; if (opt.person) perturb(tSim); }
       placeAll(p, curPoses()); arapSolve(p, quats, 3);
     }
     if (ctrlOn && cfg.task === "script" && opt.script && opt.scriptAuto){
@@ -5538,7 +5649,7 @@ function makeAdv(opt){
     if (ctrlOn){ rateWin.push([dt || 1/60, steps*T]); if (rateWin.length > 60) rateWin.shift(); }
     if (reachWarn > 0) reachWarn--;
     lastRMSE = rmse(); frameN++;
-    if (ctrlOn && frameN % 2 === 0){ const es = errStats(); hist.push([tSim, lastRMSE, measRMSE(), es.sum, es.mx]); if (hist.length > 1500) hist.shift(); }
+    if (ctrlOn && !tgtJob && frameN % 2 === 0){ const es = errStats(); hist.push([tSim, lastRMSE, measRMSE(), es.sum, es.mx]); if (hist.length > 1500) hist.shift(); }
     draw();
     if (active === M && frameN % 6 === 0) liveUI();
   };
@@ -5626,7 +5737,8 @@ function makeAdv(opt){
   const errorHTML = () => `<h2>${S("Error de control","Control error")}</h2><div id="ex-plot">${plotErr()}</div>
     <table class="kv"><tr><td>${S("RMSE de los nodos servocontrolados","RMSE of the servoed nodes")}</td><td id="ex-e1">–</td></tr><tr><td>${S("Suma de normas Σ‖eᵢ‖","Sum of norms Σ‖eᵢ‖")}</td><td id="ex-e2">–</td></tr><tr><td>${S("Mayor error de un nodo","Largest node error")}</td><td id="ex-e3">–</td></tr></table>`;
   function liveUI(){
-    if ($("ex-plot") && frameN % 3 === 0){ const es = errStats(); $("ex-plot").innerHTML = plotErr(); $("ex-e1").textContent = fmt(lastRMSE*1000, 1) + " mm"; $("ex-e2").textContent = fmt(es.sum*1000, 1) + " mm"; $("ex-e3").textContent = fmt(es.mx*1000, 1) + " mm"; }
+    if ($("ex-plot") && tgtJob){ $("ex-e1").textContent = $("ex-e2").textContent = $("ex-e3").textContent = S("calculando objetivo…","computing target…"); }
+    else if ($("ex-plot") && frameN % 3 === 0){ const es = errStats(); $("ex-plot").innerHTML = plotErr(); $("ex-e1").textContent = fmt(lastRMSE*1000, 1) + " mm"; $("ex-e2").textContent = fmt(es.sum*1000, 1) + " mm"; $("ex-e3").textContent = fmt(es.mx*1000, 1) + " mm"; }
     if (!$("x-rmse")) return;
     $("x-rmse").textContent = fmt(lastRMSE, 4) + " m"; $("x-t").textContent = fmt(tSim, 1) + " s";
     if ($("x-floor")){ const fl = noiseFloor(), mr = measRMSE(); $("x-floor").textContent = fl == null ? "–" : "≈ " + fmt(fl*1000, 1) + " mm"; $("x-mrmse").textContent = mr == null ? "–" : fmt(mr, 4) + " m"; }
