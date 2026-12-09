@@ -5849,6 +5849,7 @@ function makeAdv(opt){
   // guided explainer: an introduction on top and the full panel folded under "Settings"
   M.panel = () => opt.intro ? `<h1>${M.title()}</h1>${opt.intro(api)}${M.phaseLabel() ? `<div class="callout"><b>${S("Fase actual","Current phase")}:</b> ${M.phaseLabel()}</div>` : ""}<details class="adv"><summary>${S("Más ajustes (objeto, regiones, ruido…)","More settings (object, regions, noise…)")}</summary>${panelFull()}</details>` : panelFull();
   const api = { cfg, renderUI: () => renderUI(), newTarget: () => newTarget(), reset: () => reset(), run: on => { ctrlOn = on; renderUI(); }, running: () => ctrlOn, setGrav: v => { cfg.grav = v; setGrav(); }, errorHTML: () => errorHTML(), repickServo: () => { servo = []; ctrlOn = false; const err = setup(); if (err) toast(err, 4000); reset(); newTarget(); buildSkin(); renderUI(); }, rmse: () => lastRMSE, t: () => tSim };
+  M._api = api;
   function gainSliders(){ return `${sliderHTML("x-lam",S("ganancia α (s<sup>−1</sup>)","gain α (s<sup>−1</sup>)"),.2,5,.1,cfg.lambda)}
     ${sliderHTML("x-mu",S("amortiguamiento μ","damping μ"),0,.2,.005,cfg.mu)}
     ${sliderHTML("x-speed",S("velocidad sim.","sim. speed"),.5,4,.5,cfg.speed,"×")}`; }
