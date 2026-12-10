@@ -4896,6 +4896,7 @@ function makeAdv(opt){
     return vis;
   }
   M._visible = () => { const v = visibleNodes(p); return servo.map(q => v[q]); };
+  M._ijk = () => [servo.map(q => ijkOf[q]), [nx, ny, nz], servo.map(q => { const x = P3(p, q).sub(objCenter); return [+x.x.toFixed(3), +x.y.toFixed(3), +x.z.toFixed(3)]; })];
   M._visCount = () => { const v = visibleNodes(p); return [v.reduce((a, b) => a + b, 0), n]; };
   function autoServo(k){
     let free = [...Array(n).keys()].filter(q => role[q] === 0);
@@ -4976,6 +4977,10 @@ function makeAdv(opt){
     });
     servo = servo.filter(q => role[q] === 0);
     camPose();
+    if (obstMesh){ M.scene.remove(obstMesh); obstMesh = null; } obst = null;
+    if (opt.obstacle){ const o = opt.obstacle; obst = { x: objCenter.x + o.dx, z: objCenter.z + o.dz, w: o.w, t: o.t, top: o.top };
+      obstMesh = new THREE.Mesh(new THREE.BoxGeometry(o.w, o.top, o.t), new THREE.MeshStandardMaterial({ color: 0x8a6f4d, roughness: .8 }));
+      obstMesh.position.set(obst.x, o.top/2, obst.z); M.scene.add(obstMesh); }
     if (!servo.length && opt.servoPick) servo = opt.servoPick({ ijkOf, nx, ny, nz, at, role }).filter(q => q >= 0 && role[q] === 0);
     if (!servo.length) servo = autoServo(cfg.nServo);
     if (ROB){ const err = placeRobots(); if (err) return err; }
@@ -4993,7 +4998,10 @@ function makeAdv(opt){
   // gravity strength: cfg.grav ∈ [0, 1] is the sag of a node relative to the lattice spacing scale (dimensionless)
   let gHalf = 0; const FLOOR = .004;
   const setGrav = () => { gHalf = cfg.grav > 0 ? .5 * cfg.grav * cfg.grav * .25 * Math.max(...sp.slice(0, dim)) : 0; };
-  function arapSolve(pp, qs, iters){
+  // contact with an obstacle the model knows nothing about (opt.obstacle: a low wall, a box). Frictionless: a node that ends up
+  // inside it is pushed back out through the nearest face after each global step. Target generation ignores it (contact = false)
+  let obst = null, obstMesh = null, obstSide = null;
+  function arapSolve(pp, qs, iters, contact = true){
     const nf = fIdx.length, bx = new Float64Array(nf), by = new Float64Array(nf), bz = new Float64Array(nf), Rs = new Array(n);
     for (let it = 0; it < iters; it++){
       for (let i = 0; i < n; i++){
@@ -5017,6 +5025,26 @@ function makeAdv(opt){
       if (gHalf > 0) for (let r = 0; r < nf; r++) by[r] -= gHalf;
       LIN.cholSolve(Lff, nf, bx); LIN.cholSolve(Lff, nf, by); LIN.cholSolve(Lff, nf, bz);
       fIdx.forEach((q, r) => { pp[3*q] = bx[r]; pp[3*q+1] = Math.max(FLOOR, by[r]); pp[3*q+2] = bz[r]; });
+      if (contact && obst){
+        // a box (low wall), frictionless and with memory: each node remembers on which side of the wall it was (front, back,
+        // left, right or above) while outside, and if a global step puts it inside, it goes back out through that side. Without
+        // the memory a node whose unconstrained position passes the middle of the wall would come out on the far side
+        if (!obstSide || obstSide.length !== n) obstSide = new Int8Array(n);
+        fIdx.forEach(q => {
+          const x = pp[3*q] - obst.x, y = pp[3*q+1], z = pp[3*q+2] - obst.z, m = .004, hx = obst.w/2 + m, hz = obst.t/2 + m, top = obst.top + m;
+          const inside = y < top && Math.abs(x) < hx && Math.abs(z) < hz;
+          if (!inside){
+            const ns = y >= top ? 3 : Math.abs(z) >= hz ? (z > 0 ? 1 : -1) : (x > 0 ? 2 : -2), os = obstSide[q];
+            // a jump straight through the wall in one step (front to back or back to front, without going over it): undo it
+            if (os && Math.abs(os) === 1 && ns === -os && Math.abs(x) < hx && y < top){ pp[3*q+2] = obst.z + os*hz; return; }
+            obstSide[q] = ns; return;
+          }
+          let sd = obstSide[q];
+          if (!sd){ const c = [[hz - z, 1], [hz + z, -1], [hx - x, 2], [hx + x, -2], [top - y, 3]].sort((a, b) => a[0] - b[0]); sd = c[0][1]; }
+          if (sd === 1) pp[3*q+2] = obst.z + hz; else if (sd === -1) pp[3*q+2] = obst.z - hz;
+          else if (sd === 2) pp[3*q] = obst.x + hx; else if (sd === -2) pp[3*q] = obst.x - hx; else pp[3*q+1] = top;
+        });
+      }
     }
   }
   function arapConverge(pp, qs, maxIt = 1500, tol = 1e-10){
@@ -5040,6 +5068,7 @@ function makeAdv(opt){
   const curPoses = () => grips.map(g => ({ h: g.h.clone(), R: g.R.clone() }));
   const newQuats = () => [...Array(n)].map(() => [0,0,0,1]);
   function reset(){
+    obstSide = null;
     p = rest.slice(); quats = newQuats(); setGrav();
     grips.forEach(g => { g.h.copy(g.hRest); g.R.identity(); g.fail = false; });
     if (ROB) grips.forEach(g => { g.robot.q = g.robot.qRest.slice(); });
@@ -5296,7 +5325,7 @@ function makeAdv(opt){
       if (goal && opt.script[phase].flip) goal.flip = opt.script[phase].flip;
       if (goal && opt.script[phase].finger) goal.finger = opt.script[phase].finger({ ijkOf, nx, ny, nz, at, role });
       // shape: a target given directly as positions (not from the simulation), e.g. a straight belt compressed uniformly
-      if (opt.script[phase].shape){ const f = opt.script[phase].shape; target = servo.map(q => f(R3(q), objCenter.clone())); refSnaps = [servo.map(s => P3(p, s)), target]; tSim = 0; hist = []; return; }
+      if (opt.script[phase].shape && !(opt.script[phase].shapeNoGrav && cfg.grav > 0)){ const f = opt.script[phase].shape; target = servo.map(q => f(R3(q), objCenter.clone())); refSnaps = [servo.map(s => P3(p, s)), target]; tSim = 0; hist = []; return; }
       const ck = opt.script[phase].cache;
       if (ck && tCache[ck] && tCache[ck].length === servo.length){ target = tCache[ck].map(v => v.clone()); refSnaps = [servo.map(s => P3(p, s)), target]; tSim = 0; hist = []; return; }
       if (goal && ck) goal.cache = ck;
@@ -5323,7 +5352,7 @@ function makeAdv(opt){
     const snaps = [servo.map(s => P3(p, s))];
     for (let st = 1; st <= steps; st++){
       const poses = start.map((s0, k) => ({ h: s0.h.clone().lerp(goal[k].h, st/steps), R: s0.R.clone().slerp(goal[k].R, st/steps) }));
-      placeAll(pp, poses); arapSolve(pp, qs, TGT.it); snaps.push(servo.map(s => P3(pp, s))); yield;
+      placeAll(pp, poses); arapSolve(pp, qs, TGT.it, false); snaps.push(servo.map(s => P3(pp, s))); yield;
     }
     // flip: mirror the free nodes about the horizontal plane through the grippers and let the object settle there. If the
     // mirrored shape is also an equilibrium (a buckled strip snapped to the other side), that becomes the target
@@ -5339,7 +5368,7 @@ function makeAdv(opt){
     if (F) snaps.length = 1;
     let prev = pp.slice();
     for (let it = 0; it < TGT.max; it += 5){
-      arapSolve(pp, qs, 5);
+      arapSolve(pp, qs, 5, false);
       if (F) F.nodes.forEach((q, a) => { const x = Fb[a].clone().add(F.d); pp[3*q] = x.x; pp[3*q+1] = x.y; pp[3*q+2] = x.z; });
       let dmax = 0; for (let i = 0; i < pp.length; i++){ const dd = Math.abs(pp[i] - prev[i]); if (dd > dmax) dmax = dd; prev[i] = pp[i]; }
       if (dmax < TGT.tol) break;
