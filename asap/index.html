@@ -4440,10 +4440,47 @@ const SKIN = (() => {
     const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.encoding = THREE.sRGBEncoding; return t;
   }
   // ---- surface in index space ----
+  // a round ring (radial = {ci, cj}): a revolved rounded-rectangle section, built analytically so it is perfectly smooth.
+  // Its outer radius reaches a little beyond the furthest node and its inner radius a little inside the nearest one, so every
+  // node lies inside the drawn material. Each vertex is bound to the closest point of the nearest solid cell (P0) plus an
+  // offset carried by that cell's deformation (see build)
+  function ringSurface(L, radial, solid){
+    let rmin = Infinity, rmax = 0;
+    for (let i = 0; i < L.nx; i++) for (let j = 0; j < L.ny; j++) if (L.at(i, j, 0) >= 0){ const r = Math.hypot(i - radial.ci, j - radial.cj); rmin = Math.min(rmin, r); rmax = Math.max(rmax, r); }
+    // the rounded corners start exactly at the outermost/innermost nodes (radial margin = corner radius) and the flat faces pass
+    // through the front and back layers of nodes, so nodes on the surface are drawn on it (half visible) and none sticks out
+    const rc = .22, RI = rmin - rc, RO = rmax + rc, Z0 = 0, Z1 = L.nz - 1;
+    // the section, counter-clockwise in (r, z): a rectangle with rounded corners
+    const sec = [], cs = [[RO - rc, Z1 - rc, 0], [RI + rc, Z1 - rc, Math.PI/2], [RI + rc, Z0 + rc, Math.PI], [RO - rc, Z0 + rc, 3*Math.PI/2]];
+    const side = (a, b, nseg) => { for (let s = 1; s < nseg; s++){ const t = s/nseg; sec.push([a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t]); } };
+    cs.forEach(([cr, cz, a0], c) => {
+      for (let s = 0; s <= 5; s++){ const a = a0 + (Math.PI/2) * s/5; sec.push([cr + rc*Math.cos(a), cz + rc*Math.sin(a)]); }
+      const nx = cs[(c + 1) % 4], a1 = nx[2]; side(sec[sec.length - 1], [nx[0] + rc*Math.cos(a1), nx[1] + rc*Math.sin(a1)], c % 2 ? 3 : 6);
+    });
+    const NA = 120, NS = sec.length, V = [], UV = [], F = [];
+    for (let a = 0; a < NA; a++){ const th = 2*Math.PI*a/NA, c = Math.cos(th), s = Math.sin(th);
+      for (let q = 0; q < NS; q++){ const [r, z] = sec[q]; V.push([radial.ci + r*c, radial.cj + r*s, z]); UV.push([a/NA*6, q/NS*1.5]); } }
+    for (let a = 0; a < NA; a++) for (let q = 0; q < NS; q++){
+      const A = a*NS + q, B = ((a+1) % NA)*NS + q, C = ((a+1) % NA)*NS + (q+1) % NS, D = a*NS + (q+1) % NS;
+      F.push(A, B, C, A, C, D);
+    }
+    // P0: closest point of the nearest solid cell (searched in a small neighbourhood)
+    const P0 = V.map(([u, v, w]) => {
+      let best = null, bd = Infinity; const i0 = Math.floor(u), j0 = Math.floor(v), k0 = Math.floor(w);
+      for (let i = i0 - 2; i <= i0 + 2; i++) for (let j = j0 - 2; j <= j0 + 2; j++) for (let k = k0 - 2; k <= k0 + 2; k++){
+        if (!solid(i, j, k)) continue;
+        const p = [Math.min(i + 1, Math.max(i, u)), Math.min(j + 1, Math.max(j, v)), Math.min(k + 1, Math.max(k, w))];
+        const d = (p[0]-u)**2 + (p[1]-v)**2 + (p[2]-w)**2; if (d < bd){ bd = d; best = p; }
+      }
+      return best || [u, v, w];
+    });
+    return { P: V, P0, F, UV, solid };
+  }
   function surface3D(L, sub, iters = 6, radial = null){
     // a cell (i,j,k) is solid when its 8 corners are lattice nodes; its faces with no solid neighbour form the boundary
     const solid = (i, j, k) => i >= 0 && j >= 0 && k >= 0 && i < L.nx-1 && j < L.ny-1 && k < L.nz-1 &&
       [0,1].every(a => [0,1].every(b => [0,1].every(c => L.at(i+a, j+b, k+c) >= 0)));
+    if (radial) return ringSurface(L, radial, solid);
     const key = new Map(), V = [], F = [], UV = [];
     const vid = (u, v, w, uv) => { const k = `${Math.round(u*sub)},${Math.round(v*sub)},${Math.round(w*sub)}`; let id = key.get(k); if (id === undefined){ id = V.length; key.set(k, id); V.push([u, v, w]); UV.push(uv); } return id; };
     const dirs = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
@@ -4463,12 +4500,15 @@ const SKIN = (() => {
       }
     }
     // circular shapes (radial = {ci, cj}): map the stepped band of each angle onto a perfect annulus
+    const V0 = radial ? V.map(v => v.slice()) : null;   // where each vertex sits in the stepped lattice (always in a solid cell)
     if (radial){
       const NB = 120, rin = new Array(NB).fill(Infinity), rout = new Array(NB).fill(-Infinity);
       const pol = V.map(([u, v]) => { const x = u - radial.ci, y = v - radial.cj, r = Math.hypot(x, y), b = Math.floor(((Math.atan2(y, x) + Math.PI) / (2*Math.PI)) * NB) % NB; return [r, b, x, y]; });
       pol.forEach(([r, b]) => { rin[b] = Math.min(rin[b], r); rout[b] = Math.max(rout[b], r); });
       const fin = a => a.filter(Number.isFinite), avg = a => a.reduce((s, x) => s + x, 0) / a.length;
-      const RI = avg(fin(rin)), RO = avg(fin(rout));
+      // the annulus spans the full radial extent of the lattice (smallest inner, largest outer radius), so that every node
+      // of the stepped lattice lies inside the drawn material, including those on the axes, which reach furthest out
+      const RI = Math.min(...fin(rin)), RO = Math.max(...fin(rout));
       pol.forEach(([r, b, x, y], q) => { if (!(rout[b] > rin[b]) || r < 1e-9) return; const t = (r - rin[b]) / (rout[b] - rin[b]), rn = RI + t * (RO - RI); V[q][0] = radial.ci + x / r * rn; V[q][1] = radial.cj + y / r * rn; });
     }
     // Taubin smoothing (λ|μ): rounds the edges and corners without shrinking the object
@@ -4478,7 +4518,7 @@ const SKIN = (() => {
       P = P.map((v, q) => { const m = [0,0,0]; nb[q].forEach(r => { m[0] += P[r][0]; m[1] += P[r][1]; m[2] += P[r][2]; }); const n = nb[q].size || 1;
         return [v[0] + lam*(m[0]/n - v[0]), v[1] + lam*(m[1]/n - v[1]), v[2] + lam*(m[2]/n - v[2])]; });
     }
-    return { P, F, UV, solid };
+    return { P, P0: V0, F, UV, solid };
   }
   function surface2D(L, sub){
     const solid = (i, j) => i >= 0 && j >= 0 && i < L.nx-1 && j < L.ny-1 && L.at(i,j,0) >= 0 && L.at(i+1,j,0) >= 0 && L.at(i,j+1,0) >= 0 && L.at(i+1,j+1,0) >= 0;
@@ -4507,12 +4547,14 @@ const SKIN = (() => {
         }
         if (best) [ci, cj, ck] = best;
       }
-      const corners = [], wts = [], fu = u - ci, fv = v - cj, fw = dim === 3 ? w - ck : 0;
+      const corners = [], wts = [], grads = [], fu = u - ci, fv = v - cj, fw = dim === 3 ? w - ck : 0;
       for (let a = 0; a <= 1; a++) for (let b = 0; b <= 1; b++) for (let c = 0; c <= (dim === 3 ? 1 : 0); c++){
         const q = L.at(ci + a, cj + b, ck + c); if (q < 0) continue;
-        corners.push(q); wts.push((a ? fu : 1 - fu) * (b ? fv : 1 - fv) * (dim === 3 ? (c ? fw : 1 - fw) : 1));
+        const A = a ? fu : 1 - fu, Bv = b ? fv : 1 - fv, C = dim === 3 ? (c ? fw : 1 - fw) : 1, sa = a ? 1 : -1, sb = b ? 1 : -1, sc = c ? 1 : -1;
+        corners.push(q); wts.push(A * Bv * C);
+        grads.push([sa * Bv * C, A * sb * C, dim === 3 ? A * Bv * sc : 0]);    // ∂w/∂u, ∂w/∂v, ∂w/∂w (lattice index units)
       }
-      return { corners, wts };
+      return { corners, wts, grads };
     });
   }
   function build(L, opts){
@@ -4542,15 +4584,20 @@ const SKIN = (() => {
       return { mesh, update };
     }
     const S = L.dim === 3 ? surface3D(L, opts.sub || 3, opts.smooth || 6, opts.radial || null) : surface2D(L, opts.sub || 3);
-    const B = bind(S.P, L, L.dim, S.solid);
+    // circular shapes: each vertex is bound to the solid cell that holds its position in the stepped lattice (S.P0), plus an
+    // offset to its place on the round surface, carried by the cell's local deformation (F·o, F = Σ p_c ⊗ ∇w_c). The round
+    // surface can then reach beyond the stepped cells (and contain every node) without the bumps of extrapolating outside them
+    const B = bind(S.P0 || S.P, L, L.dim, S.solid), OFF = S.P0 ? S.P.map((v, q) => [v[0] - S.P0[q][0], v[1] - S.P0[q][1], v[2] - S.P0[q][2]]) : null;
     const pos = new Float32Array(3 * S.P.length), uv = new Float32Array(2 * S.P.length);
     S.UV.forEach((t, q) => { uv[2*q] = t[0]; uv[2*q+1] = t[1]; });
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("uv", new THREE.BufferAttribute(uv, 2)); g.setIndex(S.F);
     const mesh = new THREE.Mesh(g, mat); mesh.frustumCulled = false;
     function update(p){
       for (let q = 0; q < B.length; q++){
-        const { corners, wts } = B[q]; let x = 0, y = 0, z = 0;
+        const { corners, wts, grads } = B[q]; let x = 0, y = 0, z = 0;
         for (let c = 0; c < corners.length; c++){ const r = 3*corners[c], w = wts[c]; x += w*p[r]; y += w*p[r+1]; z += w*p[r+2]; }
+        if (OFF){ const o = OFF[q];
+          for (let c = 0; c < corners.length; c++){ const r = 3*corners[c], g = grads[c], d = g[0]*o[0] + g[1]*o[1] + g[2]*o[2]; x += p[r]*d; y += p[r+1]*d; z += p[r+2]*d; } }
         pos[3*q] = x; pos[3*q+1] = y; pos[3*q+2] = z;
       }
       g.attributes.position.needsUpdate = true; g.computeVertexNormals();
