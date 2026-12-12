@@ -1631,9 +1631,29 @@ const hex = c => "#" + c.toString(16).padStart(6, "0");
 // ---------- LaTeX maths (KaTeX, embedded): ⟦…⟧ in any panel text is typeset as inline maths, cached by source ----------
 const RAW = String.raw;                                 // RAW`…\alpha…` keeps the backslashes of LaTeX
 const TXC = new Map();
+// the paper's typography: vectors and matrices in bold (p, c, t, R, A, B, Q, I, J, f, x, v, G, r, S, 0 written as \mathbf 0).
+// Letters in subscripts/superscripts and arguments of \mathbb, \mathrm, \text, … are left alone.
+const BOLD = new Set("pctRABQIJfxvGrS");
+const KEEP = new Set(["mathbb","mathbf","mathrm","text","operatorname","mathcal","boldsymbol","begin","end","mathit","hat"]);
+function paperTeX(s){
+  let out = "", i = 0;
+  const group = j => { if (s[j] === "{"){ let d = 0, k = j; for (; k < s.length; k++){ if (s[k] === "{") d++; else if (s[k] === "}" && --d === 0) break; } return k + 1; } if (s[j] === "\\"){ let k = j + 1; while (k < s.length && /[A-Za-z]/.test(s[k])) k++; return k === j + 1 ? j + 2 : k; } return j + 1; };
+  while (i < s.length){
+    const ch = s[i];
+    if (ch === "\\"){ let k = i + 1; while (k < s.length && /[A-Za-z]/.test(s[k])) k++; const name = s.slice(i + 1, k);
+      if (!name){ out += s.slice(i, i + 2); i += 2; continue; }
+      out += s.slice(i, k); i = k;
+      if (KEEP.has(name)){ while (s[i] === " ") out += s[i++]; const e = group(i); out += s.slice(i, e); i = e; if (name === "begin" && s[i] === "{"){ const e2 = group(i); out += s.slice(i, e2); i = e2; } }
+      continue; }
+    if (ch === "_" || ch === "^"){ out += ch; i++; while (s[i] === " ") out += s[i++]; const e = group(i); out += s.slice(i, e); i = e; continue; }
+    if (BOLD.has(ch) && !/[A-Za-z]/.test(s[i-1] || "") && !/[A-Za-z]/.test(s[i+1] || "")){ out += `{\\mathbf{${ch}}}`; i++; continue; }
+    out += ch; i++;
+  }
+  return out;
+}
 function tex(src){
   let h = TXC.get(src);
-  if (h === undefined){ try { h = window.katex ? katex.renderToString(src, { throwOnError: false, strict: false, output: "html" }) : src; } catch (e){ h = src; } TXC.set(src, h); }
+  if (h === undefined){ try { h = window.katex ? katex.renderToString(paperTeX(src), { throwOnError: false, strict: false, output: "html" }) : src; } catch (e){ h = src; } TXC.set(src, h); }
   return h;
 }
 const TX = html => (html && html.indexOf("⟦") >= 0) ? html.replace(/⟦([^⟧]*)⟧/g, (_, m) => tex(m)) : html;
@@ -1694,13 +1714,14 @@ function makeLabel(scene, text, color, scale = 0.36){
   const runs = []; String(text).split("$").forEach((seg, i) => {
     if (!seg) return;
     if (i % 2 === 0){ runs.push({ t: seg, f: WF, dy: 0 }); return; }
+    if (seg.length === 1){ runs.push({ t: seg, f: MF, dy: 0 }); return; }        // a lone letter (a set name like f) stays italic
     for (let k = 0; k < seg.length; k++){
       const ch = seg[k];
       if ((ch === "_" || ch === "^") && k + 1 < seg.length){
         let sub = seg[k+1], j = k + 2; if (sub === "{"){ const e = seg.indexOf("}", k); sub = seg.slice(k + 2, e); j = e + 1; }
         runs.push({ t: sub, f: (/^[A-Za-zα-ωΑ-Ω]+$/.test(sub) ? "56px KaTeX_Math, serif" : "56px KaTeX_Main, serif"), dy: ch === "_" ? 18 : -26 }); k = j - 1; continue;
       }
-      runs.push({ t: ch, f: /[A-Za-zα-ω]/.test(ch) ? MF : MU, dy: 0 });
+      runs.push({ t: ch, f: "pctRABQIJfxvGrS".includes(ch) ? "bold 80px KaTeX_Main, serif" : ch === "T" ? "80px KaTeX_Caligraphic, serif" : /[A-Za-zα-ω]/.test(ch) ? MF : MU, dy: 0 });
     }
   });
   const c = document.createElement("canvas");
@@ -2643,7 +2664,7 @@ const LIN = (function(){
     // most of the time no limit is active: then the QP's solution is the unconstrained one, solved exactly
     { const L0 = dchol(P, nv), x0 = dsolve(L0, nv, qv.map(v => -v)), z0 = Cx(x0); let ok = true;
       for (let k = 0; k < 2*nv; k++) if (z0[k] < lo[k] - 1e-12 || z0[k] > hi[k] + 1e-12){ ok = false; break; }
-      if (ok) return { v: Array.from(x0.slice(0, m)), V: x0, rho: o.rho || 0.1 }; }
+      if (ok) return { v: Array.from(x0.slice(0, m)), V: x0, rho: o.rho || 0.1, sat: 1 }; }
     const sigma = 1e-6; let rho = o.rho || 0.1, L = null;
     const factor = () => { const K = Float64Array.from(P); for (let i = 0; i < N; i++) for (let j = 0; j < N; j++){ const c = rho*(N - Math.max(i, j))*T*T; for (let a = 0; a < m; a++) K[(i*m+a)*nv + j*m+a] += c + (i === j ? rho + sigma : 0); } L = dchol(K, nv); };
     factor();
@@ -2664,7 +2685,7 @@ const LIN = (function(){
         if (ratio > 5 || ratio < .2){ rho = Math.min(1e6, Math.max(1e-6, rho*ratio)); factor(); }
       }
     }
-    return { v: Array.from(x.slice(0, m)), V: x, rho };
+    return { v: Array.from(x.slice(0, m)), V: x, rho, sat: 0 };
   }
   return { cholesky, cholSolve, extractRotation, symEig, svd, pinv, eigGeneral, matT, matMul, mpc };
 })();
@@ -2675,7 +2696,7 @@ function makeAdv(opt){
   const GCOL = [0xc2187a, 0x7b3fe4, 0x0f9d8a, 0xe0711f];
   const T = 0.02;
   // ---------------- state ----------------
-  const cfg = { law: "p", mpcQ: 1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
+  const cfg = { law: "p", mpcQ: 1, vmaxL: .05, vmaxA: .1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
                 grav: 0, look: "real", scen: "bi", skin: false, mesh: "solid", camFrame: false, sense: false, px: 1, depth: 2, calRot: 0, calTr: 0, act: 0, filt: 0, pert: .06 };
   if (opt.preset) Object.assign(cfg, opt.preset);
   let n = 0, nx, ny, nz, dim, d, y0, ijkOf = [], rest, posIdx, at = () => -1, drawEdges = [], sets = [];
@@ -3200,14 +3221,15 @@ function makeAdv(opt){
       const dx0 = [], vmax = [], dxmax = [];
       grips.forEach(g => { const d = g.h.clone().sub(g.hRest), q = g.R.clone().normalize(); if (q.w < 0){ q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w; }
         const sn = Math.hypot(q.x, q.y, q.z), ang = 2*Math.atan2(sn, q.w), k = sn > 1e-12 ? ang/sn : 2;
-        dx0.push(d.x, d.y, d.z, q.x*k, q.y*k, q.z*k); vmax.push(.05, .05, .05, .1, .1, .1); dxmax.push(1, 1, 1, .5*Math.PI, .5*Math.PI, .5*Math.PI); });
+        dx0.push(d.x, d.y, d.z, q.x*k, q.y*k, q.z*k); vmax.push(cfg.vmaxL, cfg.vmaxL, cfg.vmaxL, cfg.vmaxA, cfg.vmaxA, cfg.vmaxA); dxmax.push(1, 1, 1, .5*Math.PI, .5*Math.PI, .5*Math.PI); });
       const warm = mpcWarm && mpcWarm.length === 10*m ? Float64Array.from([...mpcWarm.slice(m), ...mpcWarm.slice(9*m)]) : null;
       const r = LIN.mpc(J, e.map(x => -x), dx0, { N: 10, T: .02, q: cfg.mpcQ / 1000, vmax, dxmax, warm, rho: mpcRho });
       mpcWarm = r.V; mpcRho = r.rho; u = r.v; M._last = { en: Math.hypot(...e), v: u.map(x => +x.toExponential(2)), dx0: dx0.map(x => +x.toFixed(3)), Jn: J.map(r => Math.hypot(...r)).slice(0,6).map(x=>+x.toFixed(3)) };
     } else {
       const Jp = LIN.pinv(J, 1e-9, cfg.mu);
       u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));
-    }     // u = α Ĵ⁺ e   (e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>)
+    }     // proportional law: v_h = α J_sh⁺ (p_s* − p_s)
+    M._u = u.slice();
     grips.forEach((g, k) => {
       const v = new V(u[6*k], u[6*k+1], u[6*k+2]), w = new V(u[6*k+3], u[6*k+4], u[6*k+5]);
       if (v.length() > VMAX) v.setLength(VMAX); if (w.length() > WMAX) w.setLength(WMAX);
@@ -3482,7 +3504,7 @@ function makeAdv(opt){
     return out;
   });
   M._setupTime = () => { const t = performance.now(); const e = setup(); return [performance.now() - t, e]; };
-  M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE, t: tSim, busy: !!tgtJob, lim: grips.map(g => { const m = g.robot && g.robot.model; return m && m.lo ? +Math.min(...g.robot.q.map((v, i) => Math.min(v - m.lo[i], m.hi[i] - v))).toFixed(2) : null; }), marg: ROB ? grips.map(g => +armMargin(g, g.robot.q).toFixed(3)) : null });
+  M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE, t: tSim, busy: !!tgtJob, pose: grips.map(g => { const q = g.R.clone().normalize(); if (q.w < 0){ q.x=-q.x; q.y=-q.y; q.z=-q.z; q.w=-q.w; } const sn = Math.hypot(q.x,q.y,q.z), k = sn > 1e-12 ? 2*Math.atan2(sn,q.w)/sn : 2; return [g.h.x, g.h.y, g.h.z, q.x*k, q.y*k, q.z*k]; }), u: M._u || null, lim: grips.map(g => { const m = g.robot && g.robot.model; return m && m.lo ? +Math.min(...g.robot.q.map((v, i) => Math.min(v - m.lo[i], m.hi[i] - v))).toFixed(2) : null; }), marg: ROB ? grips.map(g => +armMargin(g, g.robot.q).toFixed(3)) : null });
   function armMargin(g, q){ const J = gripJac(g, q).slice(0, 3); return Math.min(...LIN.svd(J).sv.slice(0, 3)); }
   M._margin = () => grips.map(g => g.robot ? +armMargin(g, g.robot.q).toFixed(3) : null);
   function reachable(g, h, R){ return !!ikFor(g, h, R, g.robot.q); }
@@ -3855,14 +3877,17 @@ function makeAdv(opt){
     const under = ROB && grips[0].robot.model.under;
     const seg = `<div style="margin:4px 0 6px"><span class="tlabel">${S("Ley de control","Control law")}</span> <span class="seg"><button data-xlaw="p" class="${cfg.law !== "mpc" ? "on" : ""}">${S("Proporcional","Proportional")}</button><button data-xlaw="mpc" class="${cfg.law === "mpc" ? "on" : ""}" ${under ? "disabled" : ""}>${S("MPC del artículo","Paper's MPC")}</button></span></div>`;
     const body = cfg.law === "mpc" && !under
-      ? RAW`<div class="bigeq" style="font-size:16px">⟦\displaystyle \begin{aligned}\min_{V_h}\sum_{k=0}^{N-1}\Big(&\|p_s(k{+}1|t)-p_s^*\|_Q^2+\|v_h(k|t)\|_R^2\\&+\|x_h(k{+}1|t)-x_h^*\|_S^2\Big)\end{aligned}⟧</div>
+      ? RAW`<div class="bigeq" style="font-size:16px">⟦\displaystyle \begin{aligned}\min_{\mathcal V_h}\sum_{k=0}^{N-1}\Big(&\|p_s(k{+}1|t)-p_s^*\|_{\mathbf Q}^2+\|v_h(k|t)\|_{\mathbf R}^2\\&+\|x_h(k{+}1|t)-x_h^*\|_{\mathbf S}^2\Big)\end{aligned}⟧</div>
          <p class="note">${S(RAW`Con (36a)–(36f) y ⟦v_h(t)=v_h(0|t)⟧, ec. (35)–(37). Parámetros de (38): ⟦T=0.02⟧, ⟦N=10⟧, ⟦v_h^{\max}=(0.05\cdot\mathbf 1_3,\,0.1\cdot\mathbf 1_3)⟧, ⟦\Delta x_h^{\max}=(\mathbf 1_3,\,0.5\pi\cdot\mathbf 1_3)⟧, ⟦x_h^*=x_h(0)⟧, ⟦Q=q^{-2}I⟧ (artículo: ⟦q=0.001⟧ m), ⟦R=\mathrm{diag}(v_h^{\max})^{-2}⟧, ⟦S=\mathrm{diag}(\Delta x_h^{\max})^{-2}⟧. El QP se resuelve en cada paso en el navegador. Un ⟦q⟧ mayor da órdenes más suaves en direcciones débiles de ⟦J_{sh}⟧.`,
            RAW`With (36a)–(36f) and ⟦v_h(t)=v_h(0|t)⟧, eqs. (35)–(37). Parameters from (38): ⟦T=0.02⟧, ⟦N=10⟧, ⟦v_h^{\max}=(0.05\cdot\mathbf 1_3,\,0.1\cdot\mathbf 1_3)⟧, ⟦\Delta x_h^{\max}=(\mathbf 1_3,\,0.5\pi\cdot\mathbf 1_3)⟧, ⟦x_h^*=x_h(0)⟧, ⟦Q=q^{-2}I⟧ (paper: ⟦q=0.001⟧ m), ⟦R=\mathrm{diag}(v_h^{\max})^{-2}⟧, ⟦S=\mathrm{diag}(\Delta x_h^{\max})^{-2}⟧. The QP is solved at every step in the browser. A larger ⟦q⟧ gives gentler commands along weak directions of ⟦J_{sh}⟧.`)}</p>
-         ${sliderHTML("x-mpcq", RAW`⟦q⟧ (mm)`, .5, 10, .5, cfg.mpcQ)}`
+         ${sliderHTML("x-vml", RAW`⟦v_h^{\max}⟧ ${S("lineal","linear")} (m/s)`, .01, .2, .01, cfg.vmaxL)}
+         ${sliderHTML("x-vma", RAW`⟦v_h^{\max}⟧ angular (rad/s)`, .05, 1, .05, cfg.vmaxA)}
+         ${sliderHTML("x-mpcq", RAW`⟦q⟧ (mm)`, .5, 10, .5, cfg.mpcQ)}
+         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s los giros de la pinza tardan más que las traslaciones; subir el límite angular lo acorta.`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s the gripper's rotations take longer than its translations; raising the angular limit shortens them.`)}</p>`
       : RAW`<div class="bigeq" style="font-size:17px">⟦v_h=\alpha\,J_{sh}^{+}\,(p_s^*-p_s)⟧</div>
          ${sliderHTML("x-lam",S(RAW`ganancia ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`,RAW`gain ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`),.2,5,.1,cfg.lambda)}
          ${sliderHTML("x-mu",S(RAW`amortiguamiento ⟦\mu⟧`,RAW`damping ⟦\mu⟧`),0,.2,.005,cfg.mu)}
-         <p class="note">${S(RAW`Una alternativa más simple que el MPC. ⟦J^{+}=J^\top(JJ^\top+\mu^2I)^{-1}⟧ (pseudoinversa amortiguada).`,RAW`A simpler alternative to the MPC. ⟦J^{+}=J^\top(JJ^\top+\mu^2I)^{-1}⟧ (damped pseudo-inverse).`)}</p>`;
+         <p class="note">${S(RAW`Una alternativa más simple que el MPC. ⟦J^{+}=J^\top(J\,J^\top+\mu^2I)^{-1}⟧ (pseudoinversa amortiguada).`,RAW`A simpler alternative to the MPC. ⟦J^{+}=J^\top(J\,J^\top+\mu^2I)^{-1}⟧ (damped pseudo-inverse).`)}</p>`;
     return seg + body + sliderHTML("x-speed",S("velocidad sim.","sim. speed"),.5,4,.5,cfg.speed,"×");
   }
   api.gainSliders = () => gainSliders();
@@ -3883,7 +3908,7 @@ function makeAdv(opt){
     <div style="margin-top:6px"><span class="tlabel">${S("Malla ARAP del objeto simulado","ARAP mesh of the simulated object")}</span> <span class="seg"><button data-xmesh="solid" class="${cfg.mesh==="solid"?"on":""}">${S("Sólida (tetraedros / triángulos)","Solid (tetrahedra / triangles)")}</button><button data-xmesh="sets" class="${cfg.mesh==="sets"?"on":""}">${S("Conjuntos de 3 nodos","Three-node sets")}</button></span></div>
     <div class="note">${S("«Sólida» (por defecto) usa las aristas de la división de cada celda en tetraedros (en 2D, triángulos): aristas de la retícula, diagonales de las caras y diagonales del cubo. Así el objeto resiste también la cizalla, como un sólido real. «Conjuntos» usa solo las aristas αβ, βγ, αγ de los conjuntos de tres nodos (como el código del artículo). La tela siempre usa su malla de membrana.","“Solid” (default) uses the edges of each cell's split into tetrahedra (triangles in 2D): lattice edges, face diagonals and cube diagonals. The object then also resists shear, like a real solid. “Sets” uses only the αβ, βγ, αγ edges of the three-node sets (as in the paper's code). The cloth always uses its membrane mesh.")}</div>
     ${sliderHTML("x-grav",S("gravedad","gravity"),0,1,.05,cfg.grav)}
-    <div class="note">${S("Opcional: añade a la energía ARAP un término de gravedad Σ γ·y<sub>i</sub> (todos los nodos pesan igual) y un suelo en y = 0. Con la «Tela» (lámina horizontal sujeta por dos esquinas) se obtiene una tela sencilla que cuelga (su malla ARAP usa las aristas de la retícula y las diagonales de cada cara, pero no las aristas αγ, así que apenas resiste la flexión); no se modelan autocolisiones (la tela puede atravesarse a sí misma si se pliega mucho). El modelo ASAP no tiene término de gravedad, pero al ser una fuerza constante no cambia ⟦J_{fc}⟧ (sigue ⟦\\dot f_f=0⟧): en el caso cuasiestático el controlador la incorpora sin modificaciones.","Optional: adds a gravity term Σ γ·y<sub>i</sub> to the ARAP energy (all nodes weigh the same) and a floor at y = 0. With the “Cloth” (horizontal sheet held by two corners) you get a simple hanging cloth (its ARAP mesh uses the lattice edges and both diagonals of each face, but not the αγ edges, so it barely resists bending); self-collisions are not modelled (the cloth can pass through itself if it folds a lot). The ASAP model has no gravity term, but as a constant force it does not change ⟦J_{fc}⟧ (⟦\\dot f_f=0⟧ still holds): in the quasi-static case the controller incorporates it with no modification.")}</div>
+    <div class="note">${S("Opcional: añade a la energía ARAP un término de gravedad Σ γ·y<sub>i</sub> (todos los nodos pesan igual) y un suelo en y = 0. Con la «Tela» (lámina horizontal sujeta por dos esquinas) se obtiene una tela sencilla que cuelga (su malla ARAP usa las aristas de la retícula y las diagonales de cada cara, pero no las aristas αγ, así que apenas resiste la flexión); no se modelan autocolisiones (la tela puede atravesarse a sí misma si se pliega mucho). El modelo ASAP no tiene término de gravedad, pero al ser una fuerza constante no cambia ⟦J_{fc}⟧ (sigue ⟦\\dot f_f=\mathbf 0⟧): en el caso cuasiestático el controlador la incorpora sin modificaciones.","Optional: adds a gravity term Σ γ·y<sub>i</sub> to the ARAP energy (all nodes weigh the same) and a floor at y = 0. With the “Cloth” (horizontal sheet held by two corners) you get a simple hanging cloth (its ARAP mesh uses the lattice edges and both diagonals of each face, but not the αγ edges, so it barely resists bending); self-collisions are not modelled (the cloth can pass through itself if it folds a lot). The ASAP model has no gravity term, but as a constant force it does not change ⟦J_{fc}⟧ (⟦\\dot f_f=\mathbf 0⟧ still holds): in the quasi-static case the controller incorporates it with no modification.")}</div>
     ${ROB ? `<div style="margin-top:6px"><span class="tlabel">${S("Robot","Robot")}</span> <span class="seg">${Object.values(ROBOTS.MODELS).filter(r => !opt.robotChoices || opt.robotChoices.includes(r.id)).map(r=>`<button data-xrobot="${r.id}" class="${cfg.robot===r.id?"on":""}">${r.name}</button>`).join("")}</span></div>
     <div style="margin-top:6px"><span class="tlabel">${S("Aspecto","Look")}</span> <span class="seg"><button data-xlook="real" class="${cfg.look==="real"?"on":""}">${S("Realista","Realistic")}</button><button data-xlook="stick" class="${cfg.look==="stick"?"on":""}">${S("Cadena cinemática","Kinematic chain")}</button></span></div>
     ${cfg.look === "real" && ROBOT_MESHES[cfg.robot] ? sliderHTML("x-shade", S("brillo de los robots","robot brightness"), .4, 1, .05, ROBOT_VIS.shade()) : ""}
@@ -3971,7 +3996,7 @@ function makeAdv(opt){
     document.querySelectorAll("[data-xinc]").forEach(b => b.onclick = () => step(b.dataset.xinc, +1));
     const sl = (id, key, unit = "") => { const el = $(id); if (!el) return; el.oninput = () => { $(id+"-v").innerHTML = el.value + unit; cfg[key] = +el.value; }; };
     document.querySelectorAll("[data-xlaw]").forEach(b => b.onclick = () => { cfg.law = b.dataset.xlaw; mpcWarm = null; renderUI(); });
-    sl("x-lam","lambda"); sl("x-mu","mu"); sl("x-mpcq","mpcQ"); sl("x-speed","speed","×"); sl("x-act","act");
+    sl("x-lam","lambda"); sl("x-mu","mu"); sl("x-mpcq","mpcQ"); sl("x-vml","vmaxL"); sl("x-vma","vmaxA"); sl("x-speed","speed","×"); sl("x-act","act");
     for (let a = 0; a < 3; a++){ const el = $("x-sp" + a); if (!el) continue;
       el.oninput = () => { $("x-sp" + a + "-v").textContent = el.value; };
       el.onchange = () => { DIMS[dimsKey()].sp[a] = +el.value; rebuildAll(cfg.obj); }; }
@@ -4059,7 +4084,7 @@ mods.ex_triad = (function(){
   M.group = () => S("Fundamentos","Foundations");
   M.title = () => S("El conjunto de tres nodos","The three-node set");
   M.chip = () => S("Conjunto de 3 nodos","Three-node set");
-  let nodes = [], labels = [], copy = [], copyLine, curLine, resLines = [], arrows = [], cross, restNodes = [], restLine, restLbl, drag;
+  let nodes = [], labels = [], copy = [], copyLine, curLine, resLines = [], arrows = [], cross, restNodes = [], restLine, restLbl, drag, midMark, midLine;
   let anim = 1, animT = 0;
   const P0 = [new V(-1.05, .15, .15), new V(.15, .7, 0), new V(1.1, .2, -.25)];
   const REST = [new V(-1, -1.3, 0), new V(0, -1.3, 0), new V(1, -1.3, 0)];      // rest shape c_κ: equispaced, unit spacing
@@ -4074,6 +4099,7 @@ mods.ex_triad = (function(){
     copyLine = EX.line(M.scene, 0x1f6fb2);
     for (let i = 0; i < 3; i++){ const s = EX.sphere(M.scene, 0x1f6fb2, .06); s.material.transparent = true; s.material.opacity = .8; copy.push(s); resLines.push(EX.line(M.scene, 0x667085, true)); arrows.push(makeArrow(M.scene, 0xd62828)); }
     cross = makeLabel(M.scene, "×", "#1f6fb2", .5);
+    midMark = makeLabel(M.scene, "○", "#667085", .4); midLine = EX.line(M.scene, 0x667085, true);
     drag = EX.drag(M, nodes, () => { anim = 1; });
   };
   M.enter = () => { M.orbit.enabled = true; drag.activate(); };
@@ -4108,6 +4134,7 @@ mods.ex_triad = (function(){
     copyLine.visible = showCopy; if (showCopy) EX.setLine(copyLine, cp);
     cross.visible = k >= 1; cross.position.copy(F.c);
     resLines.forEach((l, i) => { l.visible = k >= 4 && k <= 5; if (l.visible) EX.setLine(l, [cp[i], F.p[i]]); });
+    const mid = F.p[0].clone().add(F.p[2]).multiplyScalar(.5); midMark.visible = midLine.visible = k === 4; midMark.position.copy(mid); if (k === 4) EX.setLine(midLine, [mid, F.p[1]]);
     // forces: −(B ⊗ I₃) p̃_ℓ = −(1/6)[1, −2, 1]ᵀ (p_α − 2p_β + p_γ)
     const f = [F.delta.clone().multiplyScalar(-1/6), F.delta.clone().multiplyScalar(1/3), F.delta.clone().multiplyScalar(-1/6)];
     arrows.forEach((a, i) => { if (k === 6) setArrow(a, F.p[i], f[i]); else a.g.visible = false; });     // drawn at their true size (scale 1)
@@ -4126,33 +4153,37 @@ mods.ex_triad = (function(){
   const pa = RAW`p_{\alpha_\ell}`, pb = RAW`p_{\beta_\ell}`, pg = RAW`p_{\gamma_\ell}`;
   const texts = [
     () => S(RAW`<h2>Tres nodos y su forma en reposo</h2>
-      <p>Se ajusta al objeto una retícula uniforme. Su pieza básica es un <b>conjunto de tres nodos</b> consecutivos a lo largo de un eje, ⟦T_\ell=\{\alpha_\ell,\beta_\ell,\gamma_\ell\}⟧. En reposo (gris) están alineados y equiespaciados, en ⟦c_\kappa⟧; ahora (verde) están en ⟦p_\kappa⟧. Su energía es, ec. (2):</p>
-      ${EQ(RAW`E_\ell=\frac12\sum_{\kappa\in T_\ell}\|s_\ell R_\ell c_\kappa+t_\ell-p_\kappa\|^2`)}
+      <p>Se ajusta al objeto una retícula uniforme. Su pieza básica es un <b>conjunto de tres nodos</b> consecutivos a lo largo de un eje, ⟦\mathcal T_\ell=\{\alpha_\ell,\beta_\ell,\gamma_\ell\}⟧. En reposo (gris) están alineados y equiespaciados, en ⟦c_\kappa⟧; ahora (verde) están en ⟦p_\kappa⟧. Su energía es, ec. (2):</p>
+      ${EQ(RAW`E_\ell=\frac12\sum_{\kappa\in \mathcal T_\ell}\|s_\ell R_\ell c_\kappa+t_\ell-p_\kappa\|^2`)}
       <p>con la semejanza (escala ⟦s_\ell⟧, rotación ⟦R_\ell⟧, traslación ⟦t_\ell⟧) que mejor lleva el reposo a los nodos actuales, ec. (3). <b>Siguiente</b> la construye paso a paso.</p>`,
       RAW`<h2>Three nodes and their rest shape</h2>
-      <p>A uniform lattice is fitted to the object. Its basic piece is a <b>three-node set</b> of consecutive nodes along an axis, ⟦T_\ell=\{\alpha_\ell,\beta_\ell,\gamma_\ell\}⟧. At rest (grey) they are aligned and equally spaced, at ⟦c_\kappa⟧; now (green) they are at ⟦p_\kappa⟧. Its energy is, eq. (2):</p>
-      ${EQ(RAW`E_\ell=\frac12\sum_{\kappa\in T_\ell}\|s_\ell R_\ell c_\kappa+t_\ell-p_\kappa\|^2`)}
+      <p>A uniform lattice is fitted to the object. Its basic piece is a <b>three-node set</b> of consecutive nodes along an axis, ⟦\mathcal T_\ell=\{\alpha_\ell,\beta_\ell,\gamma_\ell\}⟧. At rest (grey) they are aligned and equally spaced, at ⟦c_\kappa⟧; now (green) they are at ⟦p_\kappa⟧. Its energy is, eq. (2):</p>
+      ${EQ(RAW`E_\ell=\frac12\sum_{\kappa\in \mathcal T_\ell}\|s_\ell R_\ell c_\kappa+t_\ell-p_\kappa\|^2`)}
       <p>with the similarity (scale ⟦s_\ell⟧, rotation ⟦R_\ell⟧, translation ⟦t_\ell⟧) that best takes the rest shape to the current nodes, eq. (3). <b>Next</b> builds it step by step.</p>`),
-    () => S(RAW`<h2>1. Traslación</h2><p>La copia ajustada (azul) se centra en el centroide de los nodos actuales (×), ec. (8) y (14):</p>
-      ${EQ(RAW`t_\ell=\bar p_\ell-s_\ell R_\ell\,\bar c_\ell,\qquad \bar p_\ell=\frac13\sum_{\kappa\in T_\ell}p_\kappa`)}`,
-      RAW`<h2>1. Translation</h2><p>The fitted copy (blue) is centred on the centroid of the current nodes (×), eqs. (8) and (14):</p>
-      ${EQ(RAW`t_\ell=\bar p_\ell-s_\ell R_\ell\,\bar c_\ell,\qquad \bar p_\ell=\frac13\sum_{\kappa\in T_\ell}p_\kappa`)}`),
-    () => S(RAW`<h2>2. Rotación</h2><p>Con posiciones relativas al centroide, ⟦p'_\kappa=p_\kappa-\bar p_\ell⟧ y ⟦c'_\kappa=c_\kappa-\bar c_\ell⟧, la copia se gira para apuntar como los nodos, ec. (15):</p>
-      ${EQ(RAW`R_\ell\,c'_{\alpha_\ell}\ \parallel\ p'_{\alpha_\ell}-p'_{\gamma_\ell}\ \ \text{(mismo sentido)}`)}`,
-      RAW`<h2>2. Rotation</h2><p>With positions relative to the centroid, ⟦p'_\kappa=p_\kappa-\bar p_\ell⟧ and ⟦c'_\kappa=c_\kappa-\bar c_\ell⟧, the copy is turned to point like the nodes, eq. (15):</p>
-      ${EQ(RAW`R_\ell\,c'_{\alpha_\ell}\ \parallel\ p'_{\alpha_\ell}-p'_{\gamma_\ell}\ \ \text{(same direction)}`)}`),
+    () => S(RAW`<h2>1. Traslación</h2><p>La copia ajustada (azul) se centra en el centroide de los nodos actuales (×), ec. (8)–(9):</p>
+      ${EQ(RAW`t_\ell=\bar p_\ell-s_\ell R_\ell\,\bar c_\ell,\qquad \bar p_\ell=\frac13\sum_{\kappa\in \mathcal T_\ell}p_\kappa`)}`,
+      RAW`<h2>1. Translation</h2><p>The fitted copy (blue) is centred on the centroid of the current nodes (×), eqs. (8)–(9):</p>
+      ${EQ(RAW`t_\ell=\bar p_\ell-s_\ell R_\ell\,\bar c_\ell,\qquad \bar p_\ell=\frac13\sum_{\kappa\in \mathcal T_\ell}p_\kappa`)}`),
+    () => S(RAW`<h2>2. Rotación</h2><p>Con posiciones relativas a los centroides, ⟦p'_\kappa=p_\kappa-\bar p_\ell⟧ y ⟦c'_\kappa=c_\kappa-\bar c_\ell⟧ (10), la copia se gira para que ⟦R_\ell c'_{\alpha_\ell}⟧ sea paralelo a ⟦p'_{\alpha_\ell}-p'_{\gamma_\ell}⟧ y en su mismo sentido, ec. (15):</p>
+      ${EQ(RAW`R_\ell\,c'_{\alpha_\ell}=\frac{\|c'_{\alpha_\ell}\|}{\|p'_{\alpha_\ell}-p'_{\gamma_\ell}\|}\,(p'_{\alpha_\ell}-p'_{\gamma_\ell})`)}`,
+      RAW`<h2>2. Rotation</h2><p>With positions relative to the centroids, ⟦p'_\kappa=p_\kappa-\bar p_\ell⟧ and ⟦c'_\kappa=c_\kappa-\bar c_\ell⟧ (10), the copy is turned so that ⟦R_\ell c'_{\alpha_\ell}⟧ is parallel to ⟦p'_{\alpha_\ell}-p'_{\gamma_\ell}⟧ and points the same way, eq. (15):</p>
+      ${EQ(RAW`R_\ell\,c'_{\alpha_\ell}=\frac{\|c'_{\alpha_\ell}\|}{\|p'_{\alpha_\ell}-p'_{\gamma_\ell}\|}\,(p'_{\alpha_\ell}-p'_{\gamma_\ell})`)}`),
     () => S(RAW`<h2>3. Escala</h2><p>Por último se estira o encoge la copia, ec. (18):</p>
       ${EQ(RAW`s_\ell=\frac{\|p'_{\alpha_\ell}-p'_{\gamma_\ell}\|}{2\,\|c'_{\alpha_\ell}\|}`)}
       <p>Permitir la escala es lo que hace a la energía <b>tan semejante como sea posible</b> (ASAP): estirar o encoger el conjunto entero no cuesta nada.</p>`,
       RAW`<h2>3. Scale</h2><p>Finally the copy is stretched or shrunk, eq. (18):</p>
       ${EQ(RAW`s_\ell=\frac{\|p'_{\alpha_\ell}-p'_{\gamma_\ell}\|}{2\,\|c'_{\alpha_\ell}\|}`)}
       <p>Allowing the scale is what makes the energy <b>as similar as possible</b> (ASAP): stretching or shrinking the whole set costs nothing.</p>`),
-    () => S(RAW`<h2>4. Lo que sobra es la energía</h2><p>Las líneas grises son lo que la copia óptima no explica. Con ⟦s_\ell,R_\ell,t_\ell⟧ óptimos, la ec. (22) se reduce a:</p>
-      ${EQ(RAW`E_\ell=\frac1{12}\,\|${pa}-2${pb}+${pg}\|^2`)}
-      <p>Solo mide cuánto se aleja ⟦\beta_\ell⟧ del punto medio de ⟦\alpha_\ell⟧ y ⟦\gamma_\ell⟧. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`,
-      RAW`<h2>4. What is left is the energy</h2><p>The grey lines are what the optimal copy cannot explain. With the optimal ⟦s_\ell,R_\ell,t_\ell⟧, eq. (22) reduces to:</p>
-      ${EQ(RAW`E_\ell=\frac1{12}\,\|${pa}-2${pb}+${pg}\|^2`)}
-      <p>It only measures how far ⟦\beta_\ell⟧ is from the midpoint of ⟦\alpha_\ell⟧ and ⟦\gamma_\ell⟧. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`),
+    () => S(RAW`<h2>4. Lo que sobra es la energía</h2><p>Las líneas grises son lo que la copia óptima no explica. Con ⟦s_\ell,R_\ell,t_\ell⟧ óptimos, la energía (2) queda, ec. (22):</p>
+      ${EQ(RAW`E_\ell=\frac12\Big(\big\|\tfrac12(p'_{\alpha_\ell}-p'_{\gamma_\ell})-p'_{\alpha_\ell}\big\|^2+\|p'_{\beta_\ell}\|^2+\big\|\tfrac12(p'_{\gamma_\ell}-p'_{\alpha_\ell})-p'_{\gamma_\ell}\big\|^2\Big)`)}
+      <p>Como ⟦p'_{\alpha_\ell}+p'_{\beta_\ell}+p'_{\gamma_\ell}=\mathbf 0⟧, los tres términos son ⟦\tfrac12p'_{\beta_\ell}⟧, ⟦-p'_{\beta_\ell}⟧ y ⟦\tfrac12p'_{\beta_\ell}⟧, y con ⟦p'_{\beta_\ell}=-\tfrac13(${pa}-2${pb}+${pg})⟧:</p>
+      ${EQ(RAW`E_\ell=\tfrac34\|p'_{\beta_\ell}\|^2=\frac1{12}\,\|${pa}-2${pb}+${pg}\|^2=\frac13\,\big\|${pb}-\tfrac12(${pa}+${pg})\big\|^2`)}
+      <p>Es proporcional al cuadrado de la distancia de ⟦\beta_\ell⟧ al punto medio de ⟦\alpha_\ell⟧ y ⟦\gamma_\ell⟧ (dibujado con ○). Ojo: el vector dentro de la norma es el doble de ese vector y de sentido contrario, ⟦${pa}-2${pb}+${pg}=2\big(\tfrac12(${pa}+${pg})-${pb}\big)⟧. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`,
+      RAW`<h2>4. What is left is the energy</h2><p>The grey lines are what the optimal copy cannot explain. With the optimal ⟦s_\ell,R_\ell,t_\ell⟧, the energy (2) becomes, eq. (22):</p>
+      ${EQ(RAW`E_\ell=\frac12\Big(\big\|\tfrac12(p'_{\alpha_\ell}-p'_{\gamma_\ell})-p'_{\alpha_\ell}\big\|^2+\|p'_{\beta_\ell}\|^2+\big\|\tfrac12(p'_{\gamma_\ell}-p'_{\alpha_\ell})-p'_{\gamma_\ell}\big\|^2\Big)`)}
+      <p>Since ⟦p'_{\alpha_\ell}+p'_{\beta_\ell}+p'_{\gamma_\ell}=\mathbf 0⟧, the three terms are ⟦\tfrac12p'_{\beta_\ell}⟧, ⟦-p'_{\beta_\ell}⟧ and ⟦\tfrac12p'_{\beta_\ell}⟧, and with ⟦p'_{\beta_\ell}=-\tfrac13(${pa}-2${pb}+${pg})⟧:</p>
+      ${EQ(RAW`E_\ell=\tfrac34\|p'_{\beta_\ell}\|^2=\frac1{12}\,\|${pa}-2${pb}+${pg}\|^2=\frac13\,\big\|${pb}-\tfrac12(${pa}+${pg})\big\|^2`)}
+      <p>It is proportional to the squared distance from ⟦\beta_\ell⟧ to the midpoint of ⟦\alpha_\ell⟧ and ⟦\gamma_\ell⟧ (drawn as ○). Note: the vector inside the norm is twice that vector and points the other way, ⟦${pa}-2${pb}+${pg}=2\big(\tfrac12(${pa}+${pg})-${pb}\big)⟧. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`),
     () => S(RAW`<h2>5. Forma matricial</h2><p>Con ⟦\tilde p_\ell=[${pa}^\top,${pb}^\top,${pg}^\top]^\top\in\mathbb R^9⟧, ec. (23)–(24):</p>
       ${EQ(RAW`\begin{gathered}E_\ell=\frac12\,\tilde p_\ell^\top(B\otimes I_3)\,\tilde p_\ell,\\ B=${texMat(Bm, true)}\end{gathered}`, "font-size:19px")}
       <div class="callout green"><b>⟦B⟧ es constante</b>: la misma para todos los conjuntos y cualquier configuración. De aquí saldrá un Jacobiano constante. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></div>`,
@@ -4160,11 +4191,11 @@ mods.ex_triad = (function(){
       ${EQ(RAW`\begin{gathered}E_\ell=\frac12\,\tilde p_\ell^\top(B\otimes I_3)\,\tilde p_\ell,\\ B=${texMat(Bm, true)}\end{gathered}`, "font-size:19px")}
       <div class="callout green"><b>⟦B⟧ is constant</b>: the same for every set and any configuration. This is where a constant Jacobian will come from. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></div>`),
     () => S(RAW`<h2>6. Las fuerzas</h2><p>Las fuerzas son el gradiente negativo de la energía, ec. (27). Para un conjunto (flechas rojas):</p>
-      ${EQ(RAW`-\nabla_{\tilde p_\ell}E_\ell=-(B\otimes I_3)\,\tilde p_\ell`)}
-      <p>Es decir, ⟦-\tfrac16(${pa}-2${pb}+${pg})⟧ en ⟦\alpha_\ell⟧ y ⟦\gamma_\ell⟧, y ⟦\tfrac13(${pa}-2${pb}+${pg})⟧ en ⟦\beta_\ell⟧: lineales en las posiciones y de suma nula. Arrastra un nodo.</p>`,
+      ${EQ(RAW`-\nabla_{\tilde{\mathbf p}_\ell}E_\ell=-(B\otimes I_3)\,\tilde p_\ell`)}
+      <p>Es decir, ⟦-\tfrac16(${pa}-2${pb}+${pg})⟧ en ⟦\alpha_\ell⟧ y ⟦\gamma_\ell⟧, y ⟦\tfrac13(${pa}-2${pb}+${pg})⟧ en ⟦\beta_\ell⟧: lineales en las posiciones y de suma nula. Cada flecha acaba justo en la posición de su nodo en la copia ajustada (azul): la fuerza es el residuo, ⟦s_\ell R_\ell c_\kappa+t_\ell-p_\kappa⟧. Arrastra un nodo.</p>`,
       RAW`<h2>6. The forces</h2><p>The forces are the negative gradient of the energy, eq. (27). For one set (red arrows):</p>
-      ${EQ(RAW`-\nabla_{\tilde p_\ell}E_\ell=-(B\otimes I_3)\,\tilde p_\ell`)}
-      <p>That is, ⟦-\tfrac16(${pa}-2${pb}+${pg})⟧ on ⟦\alpha_\ell⟧ and ⟦\gamma_\ell⟧, and ⟦\tfrac13(${pa}-2${pb}+${pg})⟧ on ⟦\beta_\ell⟧: linear in the positions, adding up to zero. Drag a node.</p>`)
+      ${EQ(RAW`-\nabla_{\tilde{\mathbf p}_\ell}E_\ell=-(B\otimes I_3)\,\tilde p_\ell`)}
+      <p>That is, ⟦-\tfrac16(${pa}-2${pb}+${pg})⟧ on ⟦\alpha_\ell⟧ and ⟦\gamma_\ell⟧, and ⟦\tfrac13(${pa}-2${pb}+${pg})⟧ on ⟦\beta_\ell⟧: linear in the positions, adding up to zero. Each arrow ends exactly at its node's position in the fitted copy (blue): the force is the residual, ⟦s_\ell R_\ell c_\kappa+t_\ell-p_\kappa⟧. Drag a node.</p>`)
   ];
   M.panel = () => (exRelabel(), "") + `<span class="stepk">${S("Parte 1","Part 1")} · ${M.sub + 1}/${NS}</span><h1>${M.title()}</h1>${texts[M.sub]()}`;
   M.bind = () => {
@@ -4189,10 +4220,10 @@ mods.ex_lattice = (function(){
   M.title = () => S("De conjuntos a retículas","From sets to lattices");
   M.chip = () => S("Retículas","Lattices");
   let nodes = [], edges, hl, hlNodes = [], arrows = [], drag, L = null, tHL = 0, sel = 1;
-  let tubes = [], tubeLbls = [], parts = [], total, dash, idxLbls = [];
-  const SETCOL = [0xf59e0b, 0x8e44ad, 0x16a085], FSC = 4;          // colours of the (up to three) sets of the chosen node; arrows ×3
+  let tubes = [], tubeLbls = [], parts = [], total, dash, idxLbls = [], ghosts = [];
+  const SETCOL = [0xf59e0b, 0x8e44ad, 0x16a085], FSC = 1;          // colours of the (up to three) sets of the chosen node; arrows at true size, as on the previous slide
   const DIMS = [[6,1,1],[6,1,1],[7,1,1],[5,4,1],[4,3,3]];
-  const DEF = [[0, 0, 0], [0, .42, 0], [.35, .12, 0], [0, -.28, 0], [.1, .12, 0], [0, 0, 0]];   // initial deformation of the chain
+  const DEF = [[0, 0, 0], [0, .6, 0], [.35, .15, 0], [0, -.35, 0], [.1, .15, 0], [0, 0, 0]];   // initial deformation of the chain
   const chain = () => M.sub <= 1;
   M.init = function(){
     Object.assign(M, baseScene());
@@ -4203,6 +4234,7 @@ mods.ex_lattice = (function(){
     for (let k = 0; k < 3; k++){
       const t = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: SETCOL[k], transparent: true, opacity: .2, depthWrite: false })); t.renderOrder = 2; M.scene.add(t); tubes.push(t);
       tubeLbls.push(null); parts.push(makeArrow(M.scene, SETCOL[k]));
+      { const g = EX.sphere(M.scene, SETCOL[k], .05); g.material.transparent = true; g.material.opacity = .6; g.visible = false; ghosts.push(g); }
     }
     total = makeArrow(M.scene, 0xd62828); dash = EX.segs(M.scene, 0x667085); dash.material = new THREE.LineDashedMaterial({ color: 0x667085, dashSize: .04, gapSize: .03 });
     for (let q = 0; q < 6; q++) idxLbls.push(makeLabel(M.scene, String(q + 1), "#667085", .22));
@@ -4254,6 +4286,7 @@ mods.ex_lattice = (function(){
     // each set's contribution drawn from the node, their sum (red) and dashed lines that close the addition
     const fs = mine.map(o => setForce(P, o.s)[o.r].multiplyScalar(FSC)), sum = fs.reduce((a, f) => a.add(f), new V()), o0 = P[sel] ? P[sel].clone() : new V();
     parts.forEach((a, k) => { if (k >= fs.length) a.g.visible = false; else setArrow(a, o0, fs[k], .1); });
+    ghosts.forEach((g, k) => { g.visible = M.sub === 0 && k < fs.length; if (g.visible) g.position.copy(o0).add(fs[k]); });       // the node's position in that set's fitted copy
     const segs = [];
     if (fs.length === 2) segs.push([o0.clone().add(fs[0]), o0.clone().add(sum)], [o0.clone().add(fs[1]), o0.clone().add(sum)]);
     else if (fs.length === 3){ const a = o0.clone().add(fs[0]), b = a.clone().add(fs[1]); segs.push([a, b], [b, o0.clone().add(sum)]); }
@@ -4262,7 +4295,7 @@ mods.ex_lattice = (function(){
     if (M.sub === 1){
       // forces of the whole chain: f = −A p   (constant A)
       const n = L.n; let E = 0;
-      for (let q = 0; q < n; q++){ const f = new V(); for (let r = 0; r < n; r++) if (L.A[q][r]) f.addScaledVector(P[r], -L.A[q][r]); setArrow(arrows[q], P[q], f.clone().multiplyScalar(2), .1); E -= .5 * f.dot(P[q]); }
+      for (let q = 0; q < n; q++){ const f = new V(); for (let r = 0; r < n; r++) if (L.A[q][r]) f.addScaledVector(P[r], -L.A[q][r]); setArrow(arrows[q], P[q], f, .1); E -= .5 * f.dot(P[q]); }
       if ($("ex-E2")) $("ex-E2").textContent = fmt(E, 4);
     }
   };
@@ -4273,8 +4306,8 @@ mods.ex_lattice = (function(){
     tubeLbls = [0, 1, 2].map(k => k < mine.length ? makeLabel(M.scene, `$T_${mine[k].l + 1}$`, "#" + SETCOL[k].toString(16).padStart(6, "0"), .3) : null);
   }
   M.toolbar = () => (chain() ? `<button id="ex-rl">${S("Volver a la forma inicial","Back to the initial shape")}</button>` : "") + exResetBtn();
-  M.legend = () => M.sub === 0 ? RAW`<div><span class="dot" style="background:#111"></span>${S(RAW`Nodo elegido ⟦\kappa⟧`,RAW`Chosen node ⟦\kappa⟧`)}</div>${mySets().map((o, k) => RAW`<div><span class="dot" style="background:#${SETCOL[k].toString(16).padStart(6,"0")}"></span>⟦T_{${o.l+1}}⟧ ${S("y su fuerza","and its force")}</div>`).join("")}<div><span class="dot" style="background:#d62828"></span>⟦f_\kappa⟧ (${S("suma","sum")}) · ${S("flechas","arrows")} ×${FSC}</div>`
-    : M.sub === 1 ? RAW`<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div><div><span class="dot" style="background:#d62828"></span>⟦f=-Ap⟧ · ${S("flechas","arrows")} ×2</div>`
+  M.legend = () => M.sub === 0 ? RAW`<div><span class="dot" style="background:#111"></span>${S(RAW`Nodo elegido ⟦\kappa⟧`,RAW`Chosen node ⟦\kappa⟧`)}</div>${mySets().map((o, k) => RAW`<div><span class="dot" style="background:#${SETCOL[k].toString(16).padStart(6,"0")}"></span>⟦\mathcal T_{${o.l+1}}⟧ ${S("y su fuerza","and its force")}</div>`).join("")}<div><span class="dot" style="background:#d62828"></span>⟦f_\kappa⟧ (${S("suma","sum")})</div>`
+    : M.sub === 1 ? RAW`<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div><div><span class="dot" style="background:#d62828"></span>⟦f=-Ap⟧</div>`
     : `<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div><div><span class="dot" style="background:#f59e0b"></span>${S("Un conjunto de tres nodos","One three-node set")}</div>`;
   M.hint = () => M.sub === 0 ? S("Haz clic en un nodo para elegirlo · arrastra nodos para deformar la cadena","Click a node to choose it · drag nodes to deform the chain")
     : M.sub === 1 ? S("Arrastra cualquier nodo","Drag any node") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
@@ -4286,29 +4319,29 @@ mods.ex_lattice = (function(){
       const mine = mySets(), k = sel + 1;
       const rows = mine.map((o, j) => { const c = "#" + SETCOL[j].toString(16).padStart(6, "0"), [a, b, g] = o.s.map(q => q + 1), rl = role(o.r) + "_{" + (o.l + 1) + "}";
         const f = o.r === 1 ? RAW`\tfrac13` : RAW`-\tfrac16`;
-        return RAW`<div style="border-left:4px solid ${c};padding:2px 8px;margin:4px 0">⟦T_{${o.l+1}}=\{${a},${b},${g}\}⟧: ${S("el nodo","node")} ⟦${k}⟧ ${S("es","is")} ⟦${rl}⟧ → ⟦${f}\,(p_{${a}}-2p_{${b}}+p_{${g}})⟧</div>`; }).join("");
+        return RAW`<div style="border-left:4px solid ${c};padding:2px 8px;margin:4px 0">⟦\mathcal T_{${o.l+1}}=\{${a},${b},${g}\}⟧: ${S("el nodo","node")} ⟦${k}⟧ ${S("es","is")} ⟦${rl}⟧ → ⟦${f}\,(p_{${a}}-2p_{${b}}+p_{${g}})⟧</div>`; }).join("");
       return head + S(RAW`<h2>Un nodo, varios conjuntos</h2>
         <p>Una cadena de 6 nodos tiene 4 conjuntos que se solapan. La energía total es la suma de las de los conjuntos, ec. (1), así que la fuerza sobre un nodo suma una contribución por cada conjunto que lo contiene:</p>
-        ${EQ(RAW`\begin{gathered}E=\sum_{\ell=1}^{m}E_\ell\\ f_\kappa=-\frac{\partial E}{\partial p_\kappa}=\sum_{\ell:\,\kappa\in T_\ell}-\frac{\partial E_\ell}{\partial p_\kappa}\end{gathered}`)}
+        ${EQ(RAW`\begin{gathered}E=\sum_{\ell=1}^{m}E_\ell\\ f_\kappa=-\frac{\partial E}{\partial p_\kappa}=\sum_{\ell:\,\kappa\in \mathcal T_\ell}-\frac{\partial E_\ell}{\partial p_\kappa}\end{gathered}`)}
         <p>El nodo ⟦\kappa=${k}⟧ está en ${mine.length} conjuntos:</p>${rows}
-        <p class="note">Flechas de color: la contribución de cada conjunto; roja: su suma (las discontinuas cierran la suma) ⟦f_\kappa⟧. Haz clic en otro nodo (los interiores están en tres conjuntos) o arrastra nodos.</p>`,
+        <p class="note">Flechas de color: la contribución de cada conjunto, que acaba en la posición del nodo en la copia ajustada de ese conjunto (punto de su color), como en la diapositiva anterior. Roja: su suma ⟦f_\kappa⟧; las discontinuas cierran la suma. Haz clic en otro nodo (los interiores están en tres conjuntos) o arrastra nodos.</p>`,
         RAW`<h2>One node, several sets</h2>
         <p>A chain of 6 nodes has 4 overlapping sets. The total energy is the sum of the sets' energies, eq. (1), so the force on a node adds one contribution from each set that contains it:</p>
-        ${EQ(RAW`\begin{gathered}E=\sum_{\ell=1}^{m}E_\ell\\ f_\kappa=-\frac{\partial E}{\partial p_\kappa}=\sum_{\ell:\,\kappa\in T_\ell}-\frac{\partial E_\ell}{\partial p_\kappa}\end{gathered}`)}
+        ${EQ(RAW`\begin{gathered}E=\sum_{\ell=1}^{m}E_\ell\\ f_\kappa=-\frac{\partial E}{\partial p_\kappa}=\sum_{\ell:\,\kappa\in \mathcal T_\ell}-\frac{\partial E_\ell}{\partial p_\kappa}\end{gathered}`)}
         <p>Node ⟦\kappa=${k}⟧ is in ${mine.length} sets:</p>${rows}
-        <p class="note">Coloured arrows: each set's contribution; red: their sum (the dashed lines close the addition) ⟦f_\kappa⟧. Click another node (inner ones are in three sets) or drag nodes.</p>`);
+        <p class="note">Coloured arrows: each set's contribution, ending at the node's position in that set's fitted copy (dot of its colour), as on the previous slide. Red: their sum ⟦f_\kappa⟧; the dashed lines close the addition. Click another node (inner ones are in three sets) or drag nodes.</p>`);
     }
     if (M.sub === 1) return head + S(RAW`<h2>Toda la cadena: la matriz ⟦A⟧</h2>
       <p>Con matrices de selección ⟦Q_\ell\in\mathbb R^{3\times n}⟧ (⟦Q_\ell[1,\alpha_\ell]=Q_\ell[2,\beta_\ell]=Q_\ell[3,\gamma_\ell]=1⟧), la energía total es, ec. (4)–(5):</p>
       ${EQ(RAW`\begin{gathered}E=\frac12\,p^\top A\,p,\\ A=\Big(\sum_{\ell=1}^{m}Q_\ell^\top B\,Q_\ell\Big)\otimes I_3\end{gathered}`)}
       ${EQ(RAW`\sum_\ell Q_\ell^\top B\,Q_\ell=${texMat(L.A, true)}`, "font-size:18px")}
-      <p>y las fuerzas de todos los nodos, ec. (27), son las flechas rojas:</p>${EQ(RAW`f=-\nabla_pE=-A\,p`)}
+      <p>y las fuerzas de todos los nodos, ec. (27), son las flechas rojas:</p>${EQ(RAW`f=-\nabla_{\mathbf p}E=-A\,p`)}
       <div class="callout green"><b>⟦A⟧ es constante</b>: solo depende de qué nodos forman conjuntos. ⟦E=⟧ <b><span id="ex-E2"></span></b></div>`,
       RAW`<h2>The whole chain: the matrix ⟦A⟧</h2>
       <p>With selector matrices ⟦Q_\ell\in\mathbb R^{3\times n}⟧ (⟦Q_\ell[1,\alpha_\ell]=Q_\ell[2,\beta_\ell]=Q_\ell[3,\gamma_\ell]=1⟧), the total energy is, eqs. (4)–(5):</p>
       ${EQ(RAW`\begin{gathered}E=\frac12\,p^\top A\,p,\\ A=\Big(\sum_{\ell=1}^{m}Q_\ell^\top B\,Q_\ell\Big)\otimes I_3\end{gathered}`)}
       ${EQ(RAW`\sum_\ell Q_\ell^\top B\,Q_\ell=${texMat(L.A, true)}`, "font-size:18px")}
-      <p>and the forces on all nodes, eq. (27), are the red arrows:</p>${EQ(RAW`f=-\nabla_pE=-A\,p`)}
+      <p>and the forces on all nodes, eq. (27), are the red arrows:</p>${EQ(RAW`f=-\nabla_{\mathbf p}E=-A\,p`)}
       <div class="callout green"><b>⟦A⟧ is constant</b>: it only depends on which nodes form sets. ⟦E=⟧ <b><span id="ex-E2"></span></b></div>`);
     const n = L ? L.n : 0, ns = L ? L.sets.length : 0, j = M.sub - 2;
     const [dd, es, en] = [["1D","una cadena","a chain"],["2D","una lámina","a sheet"],["3D","un volumen","a volume"]][j];
@@ -4426,7 +4459,7 @@ mods.ex_part = (function(){
   };
   M.toolbar = () => `<span class="tlabel">${S("Retícula","Lattice")}</span><div class="seg"><button id="ex-l2" class="${BEAM.nz === 1 ? "on" : ""}">2D · 9×3</button><button id="ex-l3" class="${BEAM.nz > 1 ? "on" : ""}">3D · 9×3×3</button></div>`
     + (M.sub === 3 ? `<button id="ex-def">${S("Volver a la partición inicial","Back to the initial partition")}</button>` : "") + exResetBtn();
-  M.legend = () => RAW`<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")} ⟦a⟧</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")} ⟦g⟧</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")} ⟦f⟧</div>`;
+  M.legend = () => RAW`<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")} ⟦a⟧</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")} ⟦g⟧</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")} ⟦\mathit f⟧</div>`;
   M.hint = () => M.sub === 3 ? S("Haz clic en un nodo para cambiar su papel (libre → anclado → agarrado)","Click a node to change its role (free → anchored → gripped)") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   const motionUI = () => {
     const seg = `<div class="row"><span class="seg"><button id="ex-m2" class="${st.mode === "2d" ? "on" : ""}">${S("En el plano","In the plane")}</button><button id="ex-m3" class="${st.mode === "3d" ? "on" : ""}">${S("En 3D","In 3D")}</button></span></div>`;
@@ -4437,8 +4470,8 @@ mods.ex_part = (function(){
   const T = [
     () => S(RAW`<h2>Una viga</h2><p>Una viga (${BEAM.nz > 1 ? "retícula 3D de 9 × 3 × 3 nodos" : "retícula 2D de 9 × 3 nodos"}; cámbiala arriba) con energía ⟦E=\tfrac12p^\top Ap⟧. Para manipularla, sus nodos se reparten en grupos.</p>`,
             RAW`<h2>A beam</h2><p>A beam (${BEAM.nz > 1 ? "3D lattice of 9 × 3 × 3 nodes" : "2D lattice of 9 × 3 nodes"}; change it above) with energy ⟦E=\tfrac12p^\top Ap⟧. To manipulate it, its nodes are split into groups.</p>`),
-    () => S(RAW`<h2>Nodos anclados</h2><p>Fijos en el entorno (izquierda): ⟦\dot p_a=0⟧.</p>`,
-            RAW`<h2>Anchored nodes</h2><p>Fixed in the environment (left): ⟦\dot p_a=0⟧.</p>`),
+    () => S(RAW`<h2>Nodos anclados</h2><p>Fijos en el entorno (izquierda): ⟦\dot p_a=\mathbf 0⟧.</p>`,
+            RAW`<h2>Anchored nodes</h2><p>Fixed in the environment (left): ⟦\dot p_a=\mathbf 0⟧.</p>`),
     () => S(RAW`<h2>Nodos agarrados</h2><p>Los sujeta la pinza (derecha), ⟦p_g⟧. Anclados y agarrados son los nodos <b>restringidos</b>, ⟦p_c⟧: sus posiciones se fijan desde fuera.</p>`,
             RAW`<h2>Gripped nodes</h2><p>Held by the gripper (right), ⟦p_g⟧. Anchored and gripped are the <b>constrained</b> nodes, ⟦p_c⟧: their positions are set externally.</p>`),
     () => S(RAW`<h2>Nodos libres</h2><p>El resto, ⟦p_f⟧. <b>Haz clic en un nodo</b> para cambiar su papel.</p>
@@ -4448,7 +4481,7 @@ mods.ex_part = (function(){
     () => S(RAW`<h2>El Jacobiano ⟦J_{fc}⟧</h2>
       <p>Derivando las fuerzas ⟦f=-Ap⟧ separadas en bloques, ec. (28):</p>
       ${EQ(RAW`-\begin{bmatrix}A_{cc}&A_{cf}\\A_{fc}&A_{ff}\end{bmatrix}\begin{bmatrix}\dot p_c\\\dot p_f\end{bmatrix}=\begin{bmatrix}\dot f_c\\\dot f_f\end{bmatrix}`)}
-      <p>Cuasiestático: en cada nodo la fuerza total es nula en todo instante, y su derivada también. La fuerza externa sobre los nodos libres es nula o constante (p. ej. la gravedad), así que ⟦\dot f_f=0⟧ y, ec. (29)–(30):</p>
+      <p>Cuasiestático: en cada nodo la fuerza total es nula en todo instante, y su derivada también. La fuerza externa sobre los nodos libres es nula o constante (p. ej. la gravedad), así que ⟦\dot f_f=\mathbf 0⟧ y, ec. (29)–(30):</p>
       ${EQ(RAW`\dot p_f=J_{fc}\,\dot p_c,\qquad J_{fc}=-A_{ff}^{-1}A_{fc}`)}
       <p>Mueve la pinza: la viga entera se recoloca con esa multiplicación.</p>
       ${motionUI()}
@@ -4456,7 +4489,7 @@ mods.ex_part = (function(){
       RAW`<h2>The Jacobian ⟦J_{fc}⟧</h2>
       <p>Differentiating the forces ⟦f=-Ap⟧ split into blocks, eq. (28):</p>
       ${EQ(RAW`-\begin{bmatrix}A_{cc}&A_{cf}\\A_{fc}&A_{ff}\end{bmatrix}\begin{bmatrix}\dot p_c\\\dot p_f\end{bmatrix}=\begin{bmatrix}\dot f_c\\\dot f_f\end{bmatrix}`)}
-      <p>Quasi-static: at every node the total force is zero at all times, and so is its derivative. The external force on the free nodes is zero or constant (e.g. gravity), so ⟦\dot f_f=0⟧ and, eqs. (29)–(30):</p>
+      <p>Quasi-static: at every node the total force is zero at all times, and so is its derivative. The external force on the free nodes is zero or constant (e.g. gravity), so ⟦\dot f_f=\mathbf 0⟧ and, eqs. (29)–(30):</p>
       ${EQ(RAW`\dot p_f=J_{fc}\,\dot p_c,\qquad J_{fc}=-A_{ff}^{-1}A_{fc}`)}
       <p>Move the gripper: the whole beam repositions itself with that multiplication.</p>
       ${motionUI()}
@@ -4493,7 +4526,7 @@ mods.ex_ctrl = (function(){
   M.group = () => S("Jacobianos","Jacobians");
   M.title = () => S("Del Jacobiano al control","From the Jacobian to control");
   M.chip = () => S("Control","Control");
-  let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [], tkind: "3d", law: "mpc", warm: null, rho: .1 }, axes, arrows = [], tgt = [], frameLbl, sLbl = [];
+  let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [], tkind: "3d", law: "p", warm: null, rho: .1 }, axes, arrows = [], tgt = [], frameLbl, sLbl = [];
   M.init = function(){
     beamScene(M);
     axes = new THREE.AxesHelper(.5); axes.material.linewidth = 3; M.scene.add(axes);
@@ -4561,31 +4594,31 @@ mods.ex_ctrl = (function(){
   M.legend = () => RAW`<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")}</div><div><span class="dot" style="background:#111"></span>${S("Servocontrolados","Servoed")} ⟦p_s⟧</div>${M.sub === 3 ? RAW`<div><span class="dot" style="background:#d62828"></span>${S("Objetivos","Targets")} ⟦p_s^*⟧</div>` : ""}`;
   M.hint = () => M.sub === 0 ? S("Haz clic en nodos libres para elegir los servocontrolados","Click free nodes to choose the servoed ones") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   const twistSliders = () => [S("lineal x","linear x"), S("lineal y","linear y"), S("lineal z","linear z"), S("angular x","angular x"), S("angular y","angular y"), S("angular z","angular z")].map((l, i) => sliderHTML("ex-u" + i, l, -1, 1, .05, i < 3 ? st.v[i] : st.w[i-3])).join("");
-  const lawUI = () => RAW`<div class="row"><span class="tlabel">${S("Ley","Law")}</span> <span class="seg"><button id="ex-lm" class="${st.law === "mpc" ? "on" : ""}">${S("MPC del artículo","Paper's MPC")}</button><button id="ex-lp" class="${st.law !== "mpc" ? "on" : ""}">${S("Proporcional","Proportional")}</button></span></div>`
+  const lawUI = () => RAW`<div class="row"><span class="tlabel">${S("Ley","Law")}</span> <span class="seg"><button id="ex-lp" class="${st.law !== "mpc" ? "on" : ""}">${S("Proporcional","Proportional")}</button><button id="ex-lm" class="${st.law === "mpc" ? "on" : ""}">${S("MPC del artículo","Paper's MPC")}</button></span></div>`
     + (st.law === "mpc"
-      ? EQ(RAW`\begin{aligned}\min_{V_h}\sum_{k=0}^{N-1}\Big(&\|p_s(k{+}1|t)-p_s^*\|_Q^2+\|v_h(k|t)\|_R^2\\&+\|x_h(k{+}1|t)-x_h^*\|_S^2\Big)\end{aligned}`, "font-size:16px")
+      ? EQ(RAW`\begin{aligned}\min_{\mathcal V_h}\sum_{k=0}^{N-1}\Big(&\|p_s(k{+}1|t)-p_s^*\|_{\mathbf Q}^2+\|v_h(k|t)\|_{\mathbf R}^2\\&+\|x_h(k{+}1|t)-x_h^*\|_{\mathbf S}^2\Big)\end{aligned}`, "font-size:16px")
         + `<p class="note">${S(RAW`Con la predicción ⟦p_s(k{+}1|t)=p_s(k|t)+T J_{sh}(t)\,v_h(k|t)⟧, límites de velocidad y de pose, y ⟦v_h(t)=v_h(0|t)⟧, ec. (35)–(37). Parámetros de (38), con los límites escalados al tamaño de este dibujo.`,RAW`With the prediction ⟦p_s(k{+}1|t)=p_s(k|t)+T J_{sh}(t)\,v_h(k|t)⟧, velocity and pose limits, and ⟦v_h(t)=v_h(0|t)⟧, eqs. (35)–(37). Parameters from (38), with the limits scaled to the size of this drawing.`)}</p>`
       : EQ(RAW`v_h=\alpha\,J_{sh}^{+}\,(p_s^*-p_s)`) + sliderHTML("ex-al", S(RAW`ganancia ⟦\alpha⟧`,RAW`gain ⟦\alpha⟧`), .5, 6, .1, st.alpha) + sliderHTML("ex-mu", S(RAW`amortiguamiento ⟦\mu⟧`,RAW`damping ⟦\mu⟧`), 0, .2, .005, st.mu)
-        + `<p class="note">${S(RAW`Una alternativa más simple, no del artículo. ⟦J^{+}=J^\top(JJ^\top+\mu^2I)^{-1}⟧.`,RAW`A simpler alternative, not from the paper. ⟦J^{+}=J^\top(JJ^\top+\mu^2I)^{-1}⟧.`)}</p>`);
+        + `<p class="note">${S(RAW`Una alternativa más simple, no del artículo. ⟦J^{+}=J^\top(J\,J^\top+\mu^2I)^{-1}⟧.`,RAW`A simpler alternative, not from the paper. ⟦J^{+}=J^\top(J\,J^\top+\mu^2I)^{-1}⟧.`)}</p>`);
   const T = [
     () => S(RAW`<h2>Agarrados y servocontrolados</h2>
-      <p>Separando los restringidos en agarrados y anclados, con ⟦\dot p_a=0⟧, ec. (31):</p>
+      <p>Separando los restringidos en agarrados y anclados, con ⟦\dot p_a=\mathbf 0⟧, ec. (31):</p>
       ${EQ(RAW`\dot p_f=J_{fg}\,\dot p_g+J_{fa}\,\dot p_a=J_{fg}\,\dot p_g`)}
       <p>Solo se controlan unos pocos nodos libres, los <b>servocontrolados</b> ⟦p_s⟧ (negros; <b>haz clic</b> en nodos libres para cambiarlos). Con sus filas, ec. (32):</p>
       ${EQ(RAW`\dot p_s=J_{sg}\,\dot p_g,\qquad J_{sg}\in\mathbb R^{${3*BEAM.servo.length}\times${3*BEAM.g.length}}`)}`,
       RAW`<h2>Gripped and servoed</h2>
-      <p>Splitting the constrained nodes into gripped and anchored, with ⟦\dot p_a=0⟧, eq. (31):</p>
+      <p>Splitting the constrained nodes into gripped and anchored, with ⟦\dot p_a=\mathbf 0⟧, eq. (31):</p>
       ${EQ(RAW`\dot p_f=J_{fg}\,\dot p_g+J_{fa}\,\dot p_a=J_{fg}\,\dot p_g`)}
       <p>Only a few free nodes are controlled, the <b>servoed</b> ones ⟦p_s⟧ (black; <b>click</b> free nodes to change them). With their rows, eq. (32):</p>
       ${EQ(RAW`\dot p_s=J_{sg}\,\dot p_g,\qquad J_{sg}\in\mathbb R^{${3*BEAM.servo.length}\times${3*BEAM.g.length}}`)}`),
     () => S(RAW`<h2>La pinza</h2>
-      <p>La pinza sujeta rígidamente los nodos agarrados. Su pose es ⟦x_h\in\mathbb R^6⟧ (ejes dibujados) y su velocidad ⟦v_h=[v^\top,\omega^\top]^\top\in\mathbb R^6⟧, lineal y angular. Entonces, ec. (33):</p>
+      <p>La pinza sujeta rígidamente los nodos agarrados. Su pose es ⟦x_h\in\mathbb R^6⟧ (ejes dibujados) y su velocidad ⟦v_h=[v^\top,\boldsymbol\omega^\top]^\top\in\mathbb R^6⟧, lineal y angular. Entonces, ec. (33):</p>
       ${EQ(RAW`\dot p_g=G_{gh}(t)\,v_h`)}
-      <p>Cada nodo agarrado, a ⟦r_i⟧ del origen de la pinza, se mueve con ⟦v+\omega\times r_i⟧: ⟦G_{gh}⟧ depende de la pose actual.</p>`,
+      <p>Cada nodo agarrado, a ⟦r_i⟧ del origen de la pinza, se mueve con ⟦v+\boldsymbol\omega\times r_i⟧: ⟦G_{gh}⟧ depende de la pose actual.</p>`,
       RAW`<h2>The gripper</h2>
-      <p>The gripper holds the gripped nodes rigidly. Its pose is ⟦x_h\in\mathbb R^6⟧ (axes drawn) and its velocity ⟦v_h=[v^\top,\omega^\top]^\top\in\mathbb R^6⟧, linear and angular. Then, eq. (33):</p>
+      <p>The gripper holds the gripped nodes rigidly. Its pose is ⟦x_h\in\mathbb R^6⟧ (axes drawn) and its velocity ⟦v_h=[v^\top,\boldsymbol\omega^\top]^\top\in\mathbb R^6⟧, linear and angular. Then, eq. (33):</p>
       ${EQ(RAW`\dot p_g=G_{gh}(t)\,v_h`)}
-      <p>Each gripped node, at ⟦r_i⟧ from the gripper's origin, moves with ⟦v+\omega\times r_i⟧: ⟦G_{gh}⟧ depends on the current pose.</p>`),
+      <p>Each gripped node, at ⟦r_i⟧ from the gripper's origin, moves with ⟦v+\boldsymbol\omega\times r_i⟧: ⟦G_{gh}⟧ depends on the current pose.</p>`),
     () => S(RAW`<h2>El Jacobiano de la tarea ⟦J_{sh}⟧</h2><p>Encadenando (32) y (33), ec. (34):</p>
       ${EQ(RAW`\dot p_s=J_{sh}(t)\,v_h,\qquad J_{sh}(t)=J_{sg}\,G_{gh}(t)`)}
       <p>Elige ⟦v_h⟧: las flechas azules son las ⟦\dot p_s⟧ que predice.</p>${twistSliders()}`,
@@ -4616,7 +4649,7 @@ mods.ex_ctrl = (function(){
     if ($("ex-tk3")) $("ex-tk3").onclick = () => { st.tkind = "3d"; renderUI(); };
     if ($("ex-home")) $("ex-home").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); st.warm = null; renderUI(); };
     // reset: gripper to rest, no target, sliders and gains to their initial values, and the view
-    if ($("ex-reset")) $("ex-reset").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.hist = []; st.v = [0, 0, 0]; st.w = [0, 0, 0]; st.alpha = 2; st.mu = .02; st.tkind = "3d"; st.law = "mpc"; st.warm = null;
+    if ($("ex-reset")) $("ex-reset").onclick = () => { st.run = false; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.hist = []; st.v = [0, 0, 0]; st.w = [0, 0, 0]; st.alpha = 2; st.mu = .02; st.tkind = "3d"; st.law = "p"; st.warm = null;
       if (BEAM.nz > 1) exViewReset(M, new V(2.6, 1.9, 3.6), new V(0, .2, 0)); else exViewReset(M); renderUI(); };
   };
   return M;
@@ -4633,7 +4666,7 @@ const exPath = () => `<p class="note">${S("Cada objetivo es la forma que toma el
 const exCtrl = api => `${api.errorHTML()}<h2>${S("Control","Control")}</h2>${api.gainSliders()}`;
 // perception: as in the paper, a fixed camera {C} measures the servoed nodes, and the control is computed in its frame
 const exCam = () => `<details class="adv"><summary>${S("Percepción: la cámara {C}","Perception: the camera {C}")}</summary><p>${S(RAW`Como en el artículo, una cámara fija (ejes ⟦\{C\}⟧; el recuadro muestra lo que ve) mide los nodos servocontrolados, y ⟦p_s⟧, ⟦p_s^*⟧ y ⟦J_{sh}⟧ se expresan en su marco. El ruido de imagen y el error de calibración están en «Más ajustes» (empiezan a cero).`,RAW`As in the paper, a fixed camera (axes ⟦\{C\}⟧; the inset shows what it sees) measures the servoed nodes, and ⟦p_s⟧, ⟦p_s^*⟧ and ⟦J_{sh}⟧ are expressed in its frame. Image noise and calibration error are under “More settings” (they start at zero).`)}</p></details>`;
-const CAMP = { sense: true, camFrame: true, px: 0, depth: 0, law: "mpc" };   // the paper's MPC by default
+const CAMP = { sense: true, camFrame: true, px: 0, depth: 0, law: "p" };   // proportional law by default; the paper's MPC is one click away
 const exGroup = () => S("Ejemplos","Examples");
 // a deformation (per-gripper poses about the rest pose) followed by a rigid motion of the whole object about its centre:
 // rotation Rq and translation t. If an arm cannot reach it, the rigid part and the deformation shrink until both can.
@@ -4776,7 +4809,7 @@ mods.ex4 = makeAdv({ id: "ex4", chip: () => S("Ej. 4 · Tela y persona","Ex. 4 �
   dims: { cloth: { n: [17, 17, 1], sp: [55, 55, 0] } }, clothY: 1.02,
   title: () => S("Ejemplo 4 · Una tela entre una persona y un robot", "Example 4 · A cloth between a person and a robot"),
   intro: api => RAW`<p>${S("Una tela grande que cuelga por la gravedad. Una <b>persona</b> sujeta una esquina y la mueve a ratos; el <b>robot</b> sujeta la otra y debe mantener los nodos servocontrolados donde estaban al empezar. Para el modelo, la mano de la persona son nodos <b>anclados</b>: sus movimientos son una perturbación no modelada. El robot solo corrige la posición de su pinza.","A large cloth hanging under gravity. A <b>person</b> holds one corner and moves it now and then; the <b>robot</b> holds the other and must keep the servoed nodes where they were at the start. For the model, the person's hand is <b>anchored</b> nodes: its motions are an unmodelled disturbance. The robot only corrects the position of its gripper.")}</p>
-    <div class="callout green">${S(RAW`<b>¿Y la gravedad?</b> El modelo ASAP no la incluye, pero no hace falta: es una fuerza constante, así que su derivada es nula y se sigue cumpliendo ⟦\dot f_f=0⟧, la condición con la que se obtiene ⟦J_{fc}⟧ (ec. 29–30). En el caso cuasiestático la gravedad queda incorporada en el controlador sin ninguna modificación.`,RAW`<b>What about gravity?</b> The ASAP model does not include it, and it does not need to: it is a constant force, so its time derivative is zero and ⟦\dot f_f=0⟧ still holds, the condition used to derive ⟦J_{fc}⟧ (eqs. 29–30). In the quasi-static case gravity is incorporated in the controller with no modification at all.`)}</div>
+    <div class="callout green">${S(RAW`<b>¿Y la gravedad?</b> El modelo ASAP no la incluye, pero no hace falta: es una fuerza constante, así que su derivada es nula y se sigue cumpliendo ⟦\dot f_f=\mathbf 0⟧, la condición con la que se obtiene ⟦J_{fc}⟧ (ec. 29–30). En el caso cuasiestático la gravedad queda incorporada en el controlador sin ninguna modificación.`,RAW`<b>What about gravity?</b> The ASAP model does not include it, and it does not need to: it is a constant force, so its time derivative is zero and ⟦\dot f_f=\mathbf 0⟧ still holds, the condition used to derive ⟦J_{fc}⟧ (eqs. 29–30). In the quasi-static case gravity is incorporated in the controller with no modification at all.`)}</div>
     ${sliderHTML("ex4-pert", S("amplitud del movimiento de la persona (cm)","person's motion amplitude (cm)"), 0, 10, 1, Math.round(api.cfg.pert*100))}
     <div style="margin:6px 0"><span class="tlabel">${S("Reacción","Reaction")}</span> <span class="seg"><button id="ex4-on" class="${!api.cfg.noCtrl?"on":""}">${S("reacciona","reacts")}</button><button id="ex4-off" class="${api.cfg.noCtrl?"on":""}">${S("quieto (para comparar)","still (to compare)")}</button></span></div>
     <div style="margin:6px 0"><span class="tlabel">${S("Nodos servocontrolados","Servoed nodes")}</span> <span class="seg"><button id="ex4-n1" class="${EX4N===1?"on":""}">1</button><button id="ex4-n3" class="${EX4N===3?"on":""}">3</button></span> <span class="seg"><button id="ex4-c">${S("volver al centro","back to the centre")}</button></span></div>
@@ -4854,7 +4887,7 @@ function loop(now){
   if (active.tick) active.tick(dt, now / 1000);
   if (active.scene){ active.orbit.update(); renderer.render(active.scene, active.camera); }
 }
-const fontsReady = (document.fonts && document.fonts.load) ? Promise.all(["80px KaTeX_Math", "80px KaTeX_Main", "56px KaTeX_Math", "56px KaTeX_Main"].map(f => document.fonts.load(f, "pα1"))).catch(() => {}) : Promise.resolve();
+const fontsReady = (document.fonts && document.fonts.load) ? Promise.all(["80px KaTeX_Math", "80px KaTeX_Main", "bold 80px KaTeX_Main", "80px KaTeX_Caligraphic", "56px KaTeX_Math", "56px KaTeX_Main"].map(f => document.fonts.load(f, "pα1"))).catch(() => {}) : Promise.resolve();
 Promise.race([fontsReady, new Promise(r => setTimeout(r, 1500))]).then(() => {
   for (const k of TABS) mods[k].init();
   setTab(TABS[0]);

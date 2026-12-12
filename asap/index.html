@@ -1631,9 +1631,29 @@ const hex = c => "#" + c.toString(16).padStart(6, "0");
 // ---------- LaTeX maths (KaTeX, embedded): ⟦…⟧ in any panel text is typeset as inline maths, cached by source ----------
 const RAW = String.raw;                                 // RAW`…\alpha…` keeps the backslashes of LaTeX
 const TXC = new Map();
+// the paper's typography: vectors and matrices in bold (p, c, t, R, A, B, Q, I, J, f, x, v, G, r, S, 0 written as \mathbf 0).
+// Letters in subscripts/superscripts and arguments of \mathbb, \mathrm, \text, … are left alone.
+const BOLD = new Set("pctRABQIJfxvGrS");
+const KEEP = new Set(["mathbb","mathbf","mathrm","text","operatorname","mathcal","boldsymbol","begin","end","mathit","hat"]);
+function paperTeX(s){
+  let out = "", i = 0;
+  const group = j => { if (s[j] === "{"){ let d = 0, k = j; for (; k < s.length; k++){ if (s[k] === "{") d++; else if (s[k] === "}" && --d === 0) break; } return k + 1; } if (s[j] === "\\"){ let k = j + 1; while (k < s.length && /[A-Za-z]/.test(s[k])) k++; return k === j + 1 ? j + 2 : k; } return j + 1; };
+  while (i < s.length){
+    const ch = s[i];
+    if (ch === "\\"){ let k = i + 1; while (k < s.length && /[A-Za-z]/.test(s[k])) k++; const name = s.slice(i + 1, k);
+      if (!name){ out += s.slice(i, i + 2); i += 2; continue; }
+      out += s.slice(i, k); i = k;
+      if (KEEP.has(name)){ while (s[i] === " ") out += s[i++]; const e = group(i); out += s.slice(i, e); i = e; if (name === "begin" && s[i] === "{"){ const e2 = group(i); out += s.slice(i, e2); i = e2; } }
+      continue; }
+    if (ch === "_" || ch === "^"){ out += ch; i++; while (s[i] === " ") out += s[i++]; const e = group(i); out += s.slice(i, e); i = e; continue; }
+    if (BOLD.has(ch) && !/[A-Za-z]/.test(s[i-1] || "") && !/[A-Za-z]/.test(s[i+1] || "")){ out += `{\\mathbf{${ch}}}`; i++; continue; }
+    out += ch; i++;
+  }
+  return out;
+}
 function tex(src){
   let h = TXC.get(src);
-  if (h === undefined){ try { h = window.katex ? katex.renderToString(src, { throwOnError: false, strict: false, output: "html" }) : src; } catch (e){ h = src; } TXC.set(src, h); }
+  if (h === undefined){ try { h = window.katex ? katex.renderToString(paperTeX(src), { throwOnError: false, strict: false, output: "html" }) : src; } catch (e){ h = src; } TXC.set(src, h); }
   return h;
 }
 const TX = html => (html && html.indexOf("⟦") >= 0) ? html.replace(/⟦([^⟧]*)⟧/g, (_, m) => tex(m)) : html;
@@ -1694,13 +1714,14 @@ function makeLabel(scene, text, color, scale = 0.36){
   const runs = []; String(text).split("$").forEach((seg, i) => {
     if (!seg) return;
     if (i % 2 === 0){ runs.push({ t: seg, f: WF, dy: 0 }); return; }
+    if (seg.length === 1){ runs.push({ t: seg, f: MF, dy: 0 }); return; }        // a lone letter (a set name like f) stays italic
     for (let k = 0; k < seg.length; k++){
       const ch = seg[k];
       if ((ch === "_" || ch === "^") && k + 1 < seg.length){
         let sub = seg[k+1], j = k + 2; if (sub === "{"){ const e = seg.indexOf("}", k); sub = seg.slice(k + 2, e); j = e + 1; }
         runs.push({ t: sub, f: (/^[A-Za-zα-ωΑ-Ω]+$/.test(sub) ? "56px KaTeX_Math, serif" : "56px KaTeX_Main, serif"), dy: ch === "_" ? 18 : -26 }); k = j - 1; continue;
       }
-      runs.push({ t: ch, f: /[A-Za-zα-ω]/.test(ch) ? MF : MU, dy: 0 });
+      runs.push({ t: ch, f: "pctRABQIJfxvGrS".includes(ch) ? "bold 80px KaTeX_Main, serif" : ch === "T" ? "80px KaTeX_Caligraphic, serif" : /[A-Za-zα-ω]/.test(ch) ? MF : MU, dy: 0 });
     }
   });
   const c = document.createElement("canvas");
@@ -4822,7 +4843,7 @@ const LIN = (function(){
     // most of the time no limit is active: then the QP's solution is the unconstrained one, solved exactly
     { const L0 = dchol(P, nv), x0 = dsolve(L0, nv, qv.map(v => -v)), z0 = Cx(x0); let ok = true;
       for (let k = 0; k < 2*nv; k++) if (z0[k] < lo[k] - 1e-12 || z0[k] > hi[k] + 1e-12){ ok = false; break; }
-      if (ok) return { v: Array.from(x0.slice(0, m)), V: x0, rho: o.rho || 0.1 }; }
+      if (ok) return { v: Array.from(x0.slice(0, m)), V: x0, rho: o.rho || 0.1, sat: 1 }; }
     const sigma = 1e-6; let rho = o.rho || 0.1, L = null;
     const factor = () => { const K = Float64Array.from(P); for (let i = 0; i < N; i++) for (let j = 0; j < N; j++){ const c = rho*(N - Math.max(i, j))*T*T; for (let a = 0; a < m; a++) K[(i*m+a)*nv + j*m+a] += c + (i === j ? rho + sigma : 0); } L = dchol(K, nv); };
     factor();
@@ -4843,7 +4864,7 @@ const LIN = (function(){
         if (ratio > 5 || ratio < .2){ rho = Math.min(1e6, Math.max(1e-6, rho*ratio)); factor(); }
       }
     }
-    return { v: Array.from(x.slice(0, m)), V: x, rho };
+    return { v: Array.from(x.slice(0, m)), V: x, rho, sat: 0 };
   }
   return { cholesky, cholSolve, extractRotation, symEig, svd, pinv, eigGeneral, matT, matMul, mpc };
 })();
@@ -4854,7 +4875,7 @@ function makeAdv(opt){
   const GCOL = [0xc2187a, 0x7b3fe4, 0x0f9d8a, 0xe0711f];
   const T = 0.02;
   // ---------------- state ----------------
-  const cfg = { law: "p", mpcQ: 1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
+  const cfg = { law: "p", mpcQ: 1, vmaxL: .05, vmaxA: .1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
                 grav: 0, look: "real", scen: "bi", skin: false, mesh: "solid", camFrame: false, sense: false, px: 1, depth: 2, calRot: 0, calTr: 0, act: 0, filt: 0, pert: .06 };
   if (opt.preset) Object.assign(cfg, opt.preset);
   let n = 0, nx, ny, nz, dim, d, y0, ijkOf = [], rest, posIdx, at = () => -1, drawEdges = [], sets = [];
@@ -5379,14 +5400,15 @@ function makeAdv(opt){
       const dx0 = [], vmax = [], dxmax = [];
       grips.forEach(g => { const d = g.h.clone().sub(g.hRest), q = g.R.clone().normalize(); if (q.w < 0){ q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w; }
         const sn = Math.hypot(q.x, q.y, q.z), ang = 2*Math.atan2(sn, q.w), k = sn > 1e-12 ? ang/sn : 2;
-        dx0.push(d.x, d.y, d.z, q.x*k, q.y*k, q.z*k); vmax.push(.05, .05, .05, .1, .1, .1); dxmax.push(1, 1, 1, .5*Math.PI, .5*Math.PI, .5*Math.PI); });
+        dx0.push(d.x, d.y, d.z, q.x*k, q.y*k, q.z*k); vmax.push(cfg.vmaxL, cfg.vmaxL, cfg.vmaxL, cfg.vmaxA, cfg.vmaxA, cfg.vmaxA); dxmax.push(1, 1, 1, .5*Math.PI, .5*Math.PI, .5*Math.PI); });
       const warm = mpcWarm && mpcWarm.length === 10*m ? Float64Array.from([...mpcWarm.slice(m), ...mpcWarm.slice(9*m)]) : null;
       const r = LIN.mpc(J, e.map(x => -x), dx0, { N: 10, T: .02, q: cfg.mpcQ / 1000, vmax, dxmax, warm, rho: mpcRho });
       mpcWarm = r.V; mpcRho = r.rho; u = r.v; M._last = { en: Math.hypot(...e), v: u.map(x => +x.toExponential(2)), dx0: dx0.map(x => +x.toFixed(3)), Jn: J.map(r => Math.hypot(...r)).slice(0,6).map(x=>+x.toFixed(3)) };
     } else {
       const Jp = LIN.pinv(J, 1e-9, cfg.mu);
       u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));
-    }     // u = α Ĵ⁺ e   (e = p<sub>s</sub><sup>*</sup> − p<sub>s</sub>)
+    }     // proportional law: v_h = α J_sh⁺ (p_s* − p_s)
+    M._u = u.slice();
     grips.forEach((g, k) => {
       const v = new V(u[6*k], u[6*k+1], u[6*k+2]), w = new V(u[6*k+3], u[6*k+4], u[6*k+5]);
       if (v.length() > VMAX) v.setLength(VMAX); if (w.length() > WMAX) w.setLength(WMAX);
@@ -5661,7 +5683,7 @@ function makeAdv(opt){
     return out;
   });
   M._setupTime = () => { const t = performance.now(); const e = setup(); return [performance.now() - t, e]; };
-  M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE, t: tSim, busy: !!tgtJob, lim: grips.map(g => { const m = g.robot && g.robot.model; return m && m.lo ? +Math.min(...g.robot.q.map((v, i) => Math.min(v - m.lo[i], m.hi[i] - v))).toFixed(2) : null; }), marg: ROB ? grips.map(g => +armMargin(g, g.robot.q).toFixed(3)) : null });
+  M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE, t: tSim, busy: !!tgtJob, pose: grips.map(g => { const q = g.R.clone().normalize(); if (q.w < 0){ q.x=-q.x; q.y=-q.y; q.z=-q.z; q.w=-q.w; } const sn = Math.hypot(q.x,q.y,q.z), k = sn > 1e-12 ? 2*Math.atan2(sn,q.w)/sn : 2; return [g.h.x, g.h.y, g.h.z, q.x*k, q.y*k, q.z*k]; }), u: M._u || null, lim: grips.map(g => { const m = g.robot && g.robot.model; return m && m.lo ? +Math.min(...g.robot.q.map((v, i) => Math.min(v - m.lo[i], m.hi[i] - v))).toFixed(2) : null; }), marg: ROB ? grips.map(g => +armMargin(g, g.robot.q).toFixed(3)) : null });
   function armMargin(g, q){ const J = gripJac(g, q).slice(0, 3); return Math.min(...LIN.svd(J).sv.slice(0, 3)); }
   M._margin = () => grips.map(g => g.robot ? +armMargin(g, g.robot.q).toFixed(3) : null);
   function reachable(g, h, R){ return !!ikFor(g, h, R, g.robot.q); }
@@ -6034,14 +6056,17 @@ function makeAdv(opt){
     const under = ROB && grips[0].robot.model.under;
     const seg = `<div style="margin:4px 0 6px"><span class="tlabel">${S("Ley de control","Control law")}</span> <span class="seg"><button data-xlaw="p" class="${cfg.law !== "mpc" ? "on" : ""}">${S("Proporcional","Proportional")}</button><button data-xlaw="mpc" class="${cfg.law === "mpc" ? "on" : ""}" ${under ? "disabled" : ""}>${S("MPC del artículo","Paper's MPC")}</button></span></div>`;
     const body = cfg.law === "mpc" && !under
-      ? RAW`<div class="bigeq" style="font-size:16px">⟦\displaystyle \begin{aligned}\min_{V_h}\sum_{k=0}^{N-1}\Big(&\|p_s(k{+}1|t)-p_s^*\|_Q^2+\|v_h(k|t)\|_R^2\\&+\|x_h(k{+}1|t)-x_h^*\|_S^2\Big)\end{aligned}⟧</div>
+      ? RAW`<div class="bigeq" style="font-size:16px">⟦\displaystyle \begin{aligned}\min_{\mathcal V_h}\sum_{k=0}^{N-1}\Big(&\|p_s(k{+}1|t)-p_s^*\|_{\mathbf Q}^2+\|v_h(k|t)\|_{\mathbf R}^2\\&+\|x_h(k{+}1|t)-x_h^*\|_{\mathbf S}^2\Big)\end{aligned}⟧</div>
          <p class="note">${S(RAW`Con (36a)–(36f) y ⟦v_h(t)=v_h(0|t)⟧, ec. (35)–(37). Parámetros de (38): ⟦T=0.02⟧, ⟦N=10⟧, ⟦v_h^{\max}=(0.05\cdot\mathbf 1_3,\,0.1\cdot\mathbf 1_3)⟧, ⟦\Delta x_h^{\max}=(\mathbf 1_3,\,0.5\pi\cdot\mathbf 1_3)⟧, ⟦x_h^*=x_h(0)⟧, ⟦Q=q^{-2}I⟧ (artículo: ⟦q=0.001⟧ m), ⟦R=\mathrm{diag}(v_h^{\max})^{-2}⟧, ⟦S=\mathrm{diag}(\Delta x_h^{\max})^{-2}⟧. El QP se resuelve en cada paso en el navegador. Un ⟦q⟧ mayor da órdenes más suaves en direcciones débiles de ⟦J_{sh}⟧.`,
            RAW`With (36a)–(36f) and ⟦v_h(t)=v_h(0|t)⟧, eqs. (35)–(37). Parameters from (38): ⟦T=0.02⟧, ⟦N=10⟧, ⟦v_h^{\max}=(0.05\cdot\mathbf 1_3,\,0.1\cdot\mathbf 1_3)⟧, ⟦\Delta x_h^{\max}=(\mathbf 1_3,\,0.5\pi\cdot\mathbf 1_3)⟧, ⟦x_h^*=x_h(0)⟧, ⟦Q=q^{-2}I⟧ (paper: ⟦q=0.001⟧ m), ⟦R=\mathrm{diag}(v_h^{\max})^{-2}⟧, ⟦S=\mathrm{diag}(\Delta x_h^{\max})^{-2}⟧. The QP is solved at every step in the browser. A larger ⟦q⟧ gives gentler commands along weak directions of ⟦J_{sh}⟧.`)}</p>
-         ${sliderHTML("x-mpcq", RAW`⟦q⟧ (mm)`, .5, 10, .5, cfg.mpcQ)}`
+         ${sliderHTML("x-vml", RAW`⟦v_h^{\max}⟧ ${S("lineal","linear")} (m/s)`, .01, .2, .01, cfg.vmaxL)}
+         ${sliderHTML("x-vma", RAW`⟦v_h^{\max}⟧ angular (rad/s)`, .05, 1, .05, cfg.vmaxA)}
+         ${sliderHTML("x-mpcq", RAW`⟦q⟧ (mm)`, .5, 10, .5, cfg.mpcQ)}
+         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s los giros de la pinza tardan más que las traslaciones; subir el límite angular lo acorta.`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s the gripper's rotations take longer than its translations; raising the angular limit shortens them.`)}</p>`
       : RAW`<div class="bigeq" style="font-size:17px">⟦v_h=\alpha\,J_{sh}^{+}\,(p_s^*-p_s)⟧</div>
          ${sliderHTML("x-lam",S(RAW`ganancia ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`,RAW`gain ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`),.2,5,.1,cfg.lambda)}
          ${sliderHTML("x-mu",S(RAW`amortiguamiento ⟦\mu⟧`,RAW`damping ⟦\mu⟧`),0,.2,.005,cfg.mu)}
-         <p class="note">${S(RAW`Una alternativa más simple que el MPC. ⟦J^{+}=J^\top(JJ^\top+\mu^2I)^{-1}⟧ (pseudoinversa amortiguada).`,RAW`A simpler alternative to the MPC. ⟦J^{+}=J^\top(JJ^\top+\mu^2I)^{-1}⟧ (damped pseudo-inverse).`)}</p>`;
+         <p class="note">${S(RAW`Una alternativa más simple que el MPC. ⟦J^{+}=J^\top(J\,J^\top+\mu^2I)^{-1}⟧ (pseudoinversa amortiguada).`,RAW`A simpler alternative to the MPC. ⟦J^{+}=J^\top(J\,J^\top+\mu^2I)^{-1}⟧ (damped pseudo-inverse).`)}</p>`;
     return seg + body + sliderHTML("x-speed",S("velocidad sim.","sim. speed"),.5,4,.5,cfg.speed,"×");
   }
   api.gainSliders = () => gainSliders();
@@ -6062,7 +6087,7 @@ function makeAdv(opt){
     <div style="margin-top:6px"><span class="tlabel">${S("Malla ARAP del objeto simulado","ARAP mesh of the simulated object")}</span> <span class="seg"><button data-xmesh="solid" class="${cfg.mesh==="solid"?"on":""}">${S("Sólida (tetraedros / triángulos)","Solid (tetrahedra / triangles)")}</button><button data-xmesh="sets" class="${cfg.mesh==="sets"?"on":""}">${S("Conjuntos de 3 nodos","Three-node sets")}</button></span></div>
     <div class="note">${S("«Sólida» (por defecto) usa las aristas de la división de cada celda en tetraedros (en 2D, triángulos): aristas de la retícula, diagonales de las caras y diagonales del cubo. Así el objeto resiste también la cizalla, como un sólido real. «Conjuntos» usa solo las aristas αβ, βγ, αγ de los conjuntos de tres nodos (como el código del artículo). La tela siempre usa su malla de membrana.","“Solid” (default) uses the edges of each cell's split into tetrahedra (triangles in 2D): lattice edges, face diagonals and cube diagonals. The object then also resists shear, like a real solid. “Sets” uses only the αβ, βγ, αγ edges of the three-node sets (as in the paper's code). The cloth always uses its membrane mesh.")}</div>
     ${sliderHTML("x-grav",S("gravedad","gravity"),0,1,.05,cfg.grav)}
-    <div class="note">${S("Opcional: añade a la energía ARAP un término de gravedad Σ γ·y<sub>i</sub> (todos los nodos pesan igual) y un suelo en y = 0. Con la «Tela» (lámina horizontal sujeta por dos esquinas) se obtiene una tela sencilla que cuelga (su malla ARAP usa las aristas de la retícula y las diagonales de cada cara, pero no las aristas αγ, así que apenas resiste la flexión); no se modelan autocolisiones (la tela puede atravesarse a sí misma si se pliega mucho). El modelo ASAP no tiene término de gravedad, pero al ser una fuerza constante no cambia ⟦J_{fc}⟧ (sigue ⟦\\dot f_f=0⟧): en el caso cuasiestático el controlador la incorpora sin modificaciones.","Optional: adds a gravity term Σ γ·y<sub>i</sub> to the ARAP energy (all nodes weigh the same) and a floor at y = 0. With the “Cloth” (horizontal sheet held by two corners) you get a simple hanging cloth (its ARAP mesh uses the lattice edges and both diagonals of each face, but not the αγ edges, so it barely resists bending); self-collisions are not modelled (the cloth can pass through itself if it folds a lot). The ASAP model has no gravity term, but as a constant force it does not change ⟦J_{fc}⟧ (⟦\\dot f_f=0⟧ still holds): in the quasi-static case the controller incorporates it with no modification.")}</div>
+    <div class="note">${S("Opcional: añade a la energía ARAP un término de gravedad Σ γ·y<sub>i</sub> (todos los nodos pesan igual) y un suelo en y = 0. Con la «Tela» (lámina horizontal sujeta por dos esquinas) se obtiene una tela sencilla que cuelga (su malla ARAP usa las aristas de la retícula y las diagonales de cada cara, pero no las aristas αγ, así que apenas resiste la flexión); no se modelan autocolisiones (la tela puede atravesarse a sí misma si se pliega mucho). El modelo ASAP no tiene término de gravedad, pero al ser una fuerza constante no cambia ⟦J_{fc}⟧ (sigue ⟦\\dot f_f=\mathbf 0⟧): en el caso cuasiestático el controlador la incorpora sin modificaciones.","Optional: adds a gravity term Σ γ·y<sub>i</sub> to the ARAP energy (all nodes weigh the same) and a floor at y = 0. With the “Cloth” (horizontal sheet held by two corners) you get a simple hanging cloth (its ARAP mesh uses the lattice edges and both diagonals of each face, but not the αγ edges, so it barely resists bending); self-collisions are not modelled (the cloth can pass through itself if it folds a lot). The ASAP model has no gravity term, but as a constant force it does not change ⟦J_{fc}⟧ (⟦\\dot f_f=\mathbf 0⟧ still holds): in the quasi-static case the controller incorporates it with no modification.")}</div>
     ${ROB ? `<div style="margin-top:6px"><span class="tlabel">${S("Robot","Robot")}</span> <span class="seg">${Object.values(ROBOTS.MODELS).filter(r => !opt.robotChoices || opt.robotChoices.includes(r.id)).map(r=>`<button data-xrobot="${r.id}" class="${cfg.robot===r.id?"on":""}">${r.name}</button>`).join("")}</span></div>
     <div style="margin-top:6px"><span class="tlabel">${S("Aspecto","Look")}</span> <span class="seg"><button data-xlook="real" class="${cfg.look==="real"?"on":""}">${S("Realista","Realistic")}</button><button data-xlook="stick" class="${cfg.look==="stick"?"on":""}">${S("Cadena cinemática","Kinematic chain")}</button></span></div>
     ${cfg.look === "real" && ROBOT_MESHES[cfg.robot] ? sliderHTML("x-shade", S("brillo de los robots","robot brightness"), .4, 1, .05, ROBOT_VIS.shade()) : ""}
@@ -6150,7 +6175,7 @@ function makeAdv(opt){
     document.querySelectorAll("[data-xinc]").forEach(b => b.onclick = () => step(b.dataset.xinc, +1));
     const sl = (id, key, unit = "") => { const el = $(id); if (!el) return; el.oninput = () => { $(id+"-v").innerHTML = el.value + unit; cfg[key] = +el.value; }; };
     document.querySelectorAll("[data-xlaw]").forEach(b => b.onclick = () => { cfg.law = b.dataset.xlaw; mpcWarm = null; renderUI(); });
-    sl("x-lam","lambda"); sl("x-mu","mu"); sl("x-mpcq","mpcQ"); sl("x-speed","speed","×"); sl("x-act","act");
+    sl("x-lam","lambda"); sl("x-mu","mu"); sl("x-mpcq","mpcQ"); sl("x-vml","vmaxL"); sl("x-vma","vmaxA"); sl("x-speed","speed","×"); sl("x-act","act");
     for (let a = 0; a < 3; a++){ const el = $("x-sp" + a); if (!el) continue;
       el.oninput = () => { $("x-sp" + a + "-v").textContent = el.value; };
       el.onchange = () => { DIMS[dimsKey()].sp[a] = +el.value; rebuildAll(cfg.obj); }; }
@@ -6379,7 +6404,7 @@ function loop(now){
   if (active.tick) active.tick(dt, now / 1000);
   if (active.scene){ active.orbit.update(); renderer.render(active.scene, active.camera); }
 }
-const fontsReady = (document.fonts && document.fonts.load) ? Promise.all(["80px KaTeX_Math", "80px KaTeX_Main", "56px KaTeX_Math", "56px KaTeX_Main"].map(f => document.fonts.load(f, "pα1"))).catch(() => {}) : Promise.resolve();
+const fontsReady = (document.fonts && document.fonts.load) ? Promise.all(["80px KaTeX_Math", "80px KaTeX_Main", "bold 80px KaTeX_Main", "80px KaTeX_Caligraphic", "56px KaTeX_Math", "56px KaTeX_Main"].map(f => document.fonts.load(f, "pα1"))).catch(() => {}) : Promise.resolve();
 Promise.race([fontsReady, new Promise(r => setTimeout(r, 1500))]).then(() => {
   for (const k of TABS) mods[k].init();
   setTab(TABS[0]);
