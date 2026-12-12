@@ -2696,7 +2696,7 @@ function makeAdv(opt){
   const GCOL = [0xc2187a, 0x7b3fe4, 0x0f9d8a, 0xe0711f];
   const T = 0.02;
   // ---------------- state ----------------
-  const cfg = { law: "p", mpcQ: 1, vmaxL: .05, vmaxA: .1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
+  const cfg = { law: "p", mpcQ: 1, mpcN: 10, vmaxL: .05, vmaxA: .1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
                 grav: 0, look: "real", scen: "bi", skin: false, mesh: "solid", camFrame: false, sense: false, px: 1, depth: 2, calRot: 0, calTr: 0, act: 0, filt: 0, pert: .06 };
   if (opt.preset) Object.assign(cfg, opt.preset);
   let n = 0, nx, ny, nz, dim, d, y0, ijkOf = [], rest, posIdx, at = () => -1, drawEdges = [], sets = [];
@@ -3155,11 +3155,12 @@ function makeAdv(opt){
     if (cfg.sense && camTrue){ camViz.position.copy(camTrue.p); camViz.quaternion.copy(camTrue.R); }
     if (opt.frames){
       if (!camViz.userData.ax){
-        const ax = new THREE.AxesHelper(.12); camViz.add(ax); camViz.userData.ax = ax;
+        const ax = new THREE.AxesHelper(.12); ax.material.depthTest = false; ax.renderOrder = 20; camViz.add(ax); camViz.userData.ax = ax;   // on top of the camera body: no flicker
         const wl = new THREE.AxesHelper(.25); wl.position.y = .002; wl.renderOrder = 1; M.scene.add(wl); camViz.userData.w = wl;
         camViz.userData.lc = makeLabel(M.scene, "{C}", "#1f2933", .07); camViz.userData.lw = makeLabel(M.scene, "{W}", "#1f2933", .07);
       }
-      const U = camViz.userData; U.w.visible = U.lc.visible = U.lw.visible = cfg.sense;
+      // the world frame {W} only matters when the control is computed in it; with the camera frame (as in the paper) it is hidden
+      const U = camViz.userData; U.lc.visible = cfg.sense; U.w.visible = U.lw.visible = cfg.sense && !cfg.camFrame;
       U.lc.position.copy(camViz.position).add(new V(0, .12, 0)); U.lw.position.set(.06, .06, .06);
     }
   }
@@ -3222,8 +3223,8 @@ function makeAdv(opt){
       grips.forEach(g => { const d = g.h.clone().sub(g.hRest), q = g.R.clone().normalize(); if (q.w < 0){ q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w; }
         const sn = Math.hypot(q.x, q.y, q.z), ang = 2*Math.atan2(sn, q.w), k = sn > 1e-12 ? ang/sn : 2;
         dx0.push(d.x, d.y, d.z, q.x*k, q.y*k, q.z*k); vmax.push(cfg.vmaxL, cfg.vmaxL, cfg.vmaxL, cfg.vmaxA, cfg.vmaxA, cfg.vmaxA); dxmax.push(1, 1, 1, .5*Math.PI, .5*Math.PI, .5*Math.PI); });
-      const warm = mpcWarm && mpcWarm.length === 10*m ? Float64Array.from([...mpcWarm.slice(m), ...mpcWarm.slice(9*m)]) : null;
-      const r = LIN.mpc(J, e.map(x => -x), dx0, { N: 10, T: .02, q: cfg.mpcQ / 1000, vmax, dxmax, warm, rho: mpcRho });
+      const warm = mpcWarm && mpcWarm.length === cfg.mpcN*m ? Float64Array.from([...mpcWarm.slice(m), ...mpcWarm.slice((cfg.mpcN-1)*m)]) : null;
+      const r = LIN.mpc(J, e.map(x => -x), dx0, { N: cfg.mpcN, T: .02, q: cfg.mpcQ / 1000, vmax, dxmax, warm, rho: mpcRho });
       mpcWarm = r.V; mpcRho = r.rho; u = r.v; M._last = { en: Math.hypot(...e), v: u.map(x => +x.toExponential(2)), dx0: dx0.map(x => +x.toFixed(3)), Jn: J.map(r => Math.hypot(...r)).slice(0,6).map(x=>+x.toFixed(3)) };
     } else {
       const Jp = LIN.pinv(J, 1e-9, cfg.mu);
@@ -3883,7 +3884,7 @@ function makeAdv(opt){
          ${sliderHTML("x-vml", RAW`⟦v_h^{\max}⟧ ${S("lineal","linear")} (m/s)`, .01, .2, .01, cfg.vmaxL)}
          ${sliderHTML("x-vma", RAW`⟦v_h^{\max}⟧ angular (rad/s)`, .05, 1, .05, cfg.vmaxA)}
          ${sliderHTML("x-mpcq", RAW`⟦q⟧ (mm)`, .5, 10, .5, cfg.mpcQ)}
-         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s los giros de la pinza tardan más que las traslaciones; subir el límite angular lo acorta.`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s the gripper's rotations take longer than its translations; raising the angular limit shortens them.`)}</p>`
+         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s (artículo) los giros de la pinza tardan más que las traslaciones. Aquí la viga y el anillo usan ⟦0.3⟧ rad/s; las cintas, ⟦0.1⟧ rad/s y ⟦q=2.5⟧ mm (con más, derivan al rodar sobre su eje largo).`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s (paper) the gripper's rotations take longer than its translations. Here the beam and the ring use ⟦0.3⟧ rad/s; the belts, ⟦0.1⟧ rad/s and ⟦q=2.5⟧ mm (with more, they drift when rolling about their long axis).`)}</p>`
       : RAW`<div class="bigeq" style="font-size:17px">⟦v_h=\alpha\,J_{sh}^{+}\,(p_s^*-p_s)⟧</div>
          ${sliderHTML("x-lam",S(RAW`ganancia ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`,RAW`gain ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`),.2,5,.1,cfg.lambda)}
          ${sliderHTML("x-mu",S(RAW`amortiguamiento ⟦\mu⟧`,RAW`damping ⟦\mu⟧`),0,.2,.005,cfg.mu)}
@@ -4307,7 +4308,7 @@ mods.ex_lattice = (function(){
   }
   M.toolbar = () => (chain() ? `<button id="ex-rl">${S("Volver a la forma inicial","Back to the initial shape")}</button>` : "") + exResetBtn();
   M.legend = () => M.sub === 0 ? RAW`<div><span class="dot" style="background:#111"></span>${S(RAW`Nodo elegido ⟦\kappa⟧`,RAW`Chosen node ⟦\kappa⟧`)}</div>${mySets().map((o, k) => RAW`<div><span class="dot" style="background:#${SETCOL[k].toString(16).padStart(6,"0")}"></span>⟦\mathcal T_{${o.l+1}}⟧ ${S("y su fuerza","and its force")}</div>`).join("")}<div><span class="dot" style="background:#d62828"></span>⟦f_\kappa⟧ (${S("suma","sum")})</div>`
-    : M.sub === 1 ? RAW`<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div><div><span class="dot" style="background:#d62828"></span>⟦f=-Ap⟧</div>`
+    : M.sub === 1 ? RAW`<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div><div><span class="dot" style="background:#d62828"></span>⟦f=-A\,p⟧</div>`
     : `<div><span class="dot" style="background:#2f9e44"></span>${S("Nodos","Nodes")}</div><div><span class="dot" style="background:#f59e0b"></span>${S("Un conjunto de tres nodos","One three-node set")}</div>`;
   M.hint = () => M.sub === 0 ? S("Haz clic en un nodo para elegirlo · arrastra nodos para deformar la cadena","Click a node to choose it · drag nodes to deform the chain")
     : M.sub === 1 ? S("Arrastra cualquier nodo","Drag any node") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
@@ -4438,7 +4439,7 @@ mods.ex_part = (function(){
   let st = { mode: "2d", ty: 0, rz: 0, t: [0, 0, 0], r: [0, 0, 0] }, labels = [], axes;
   M.init = function(){
     beamScene(M);
-    axes = new THREE.AxesHelper(.45); M.scene.add(axes);
+    axes = new THREE.AxesHelper(.45); axes.material.depthTest = false; axes.renderOrder = 20; M.scene.add(axes);   // drawn on top: its lines coincide with lattice edges
     labels = ["a","g","f"].map(k => exLabel(M.scene, () => k === "a" ? S("anclados $a$","anchored $a$") : k === "g" ? S("agarrados $g$","gripped $g$") : S("libres $f$","free $f$"), "#" + ROLECOL[k].toString(16).padStart(6,"0"), .3));
     M.onPick = q => { if (M.sub !== 3) return; const r = BEAM.role[q]; BEAM.role[q] = r === "f" ? "a" : r === "a" ? "g" : "f"; BEAM.solve(); if (!BEAM.ok) toast(S(RAW`Con esa elección ⟦A_{ff}⟧ es singular (hay nodos libres que nada sujeta). Cambia algún nodo.`,RAW`With that choice ⟦A_{ff}⟧ is singular (some free nodes are held by nothing). Change some node.`), 4000); renderUI(); };
   };
@@ -4459,17 +4460,17 @@ mods.ex_part = (function(){
   };
   M.toolbar = () => `<span class="tlabel">${S("Retícula","Lattice")}</span><div class="seg"><button id="ex-l2" class="${BEAM.nz === 1 ? "on" : ""}">2D · 9×3</button><button id="ex-l3" class="${BEAM.nz > 1 ? "on" : ""}">3D · 9×3×3</button></div>`
     + (M.sub === 3 ? `<button id="ex-def">${S("Volver a la partición inicial","Back to the initial partition")}</button>` : "") + exResetBtn();
-  M.legend = () => RAW`<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")} ⟦a⟧</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")} ⟦g⟧</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")} ⟦\mathit f⟧</div>`;
+  M.legend = () => RAW`${M.sub >= 4 && st.mode === "3d" ? `<div>${S("Ejes: el bloque de nodos agarrados","Axes: the block of gripped nodes")}</div>` : ""}<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")} ⟦a⟧</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")} ⟦g⟧</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")} ⟦\mathit f⟧</div>`;
   M.hint = () => M.sub === 3 ? S("Haz clic en un nodo para cambiar su papel (libre → anclado → agarrado)","Click a node to change its role (free → anchored → gripped)") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   const motionUI = () => {
     const seg = `<div class="row"><span class="seg"><button id="ex-m2" class="${st.mode === "2d" ? "on" : ""}">${S("En el plano","In the plane")}</button><button id="ex-m3" class="${st.mode === "3d" ? "on" : ""}">${S("En 3D","In 3D")}</button></span></div>`;
-    if (st.mode === "2d") return seg + sliderHTML("ex-ty", S("subir / bajar la pinza","raise / lower the gripper"), -1, 1, .02, st.ty) + sliderHTML("ex-rz", S("girar la pinza (°)","rotate the gripper (°)"), -60, 60, 1, st.rz);
+    if (st.mode === "2d") return seg + sliderHTML("ex-ty", S("subir / bajar los nodos agarrados","raise / lower the gripped nodes"), -1, 1, .02, st.ty) + sliderHTML("ex-rz", S("girar los nodos agarrados (°)","rotate the gripped nodes (°)"), -60, 60, 1, st.rz);
     return seg + ["x","y","z"].map((a, i) => sliderHTML("ex-t" + i, S(`mover en ${a}`,`move along ${a}`), -1, 1, .02, st.t[i])).join("")
                + ["x","y","z"].map((a, i) => sliderHTML("ex-r" + i, S(`girar sobre ${a} (°)`,`rotate about ${a} (°)`), -60, 60, 1, st.r[i])).join("");
   };
   const T = [
-    () => S(RAW`<h2>Una viga</h2><p>Una viga (${BEAM.nz > 1 ? "retícula 3D de 9 × 3 × 3 nodos" : "retícula 2D de 9 × 3 nodos"}; cámbiala arriba) con energía ⟦E=\tfrac12p^\top Ap⟧. Para manipularla, sus nodos se reparten en grupos.</p>`,
-            RAW`<h2>A beam</h2><p>A beam (${BEAM.nz > 1 ? "3D lattice of 9 × 3 × 3 nodes" : "2D lattice of 9 × 3 nodes"}; change it above) with energy ⟦E=\tfrac12p^\top Ap⟧. To manipulate it, its nodes are split into groups.</p>`),
+    () => S(RAW`<h2>Una viga</h2><p>Una viga (${BEAM.nz > 1 ? "retícula 3D de 9 × 3 × 3 nodos" : "retícula 2D de 9 × 3 nodos"}; cámbiala arriba) con energía ⟦E=\tfrac12\,p^\top A\,p⟧. Para manipularla, sus nodos se reparten en grupos.</p>`,
+            RAW`<h2>A beam</h2><p>A beam (${BEAM.nz > 1 ? "3D lattice of 9 × 3 × 3 nodes" : "2D lattice of 9 × 3 nodes"}; change it above) with energy ⟦E=\tfrac12\,p^\top A\,p⟧. To manipulate it, its nodes are split into groups.</p>`),
     () => S(RAW`<h2>Nodos anclados</h2><p>Fijos en el entorno (izquierda): ⟦\dot p_a=\mathbf 0⟧.</p>`,
             RAW`<h2>Anchored nodes</h2><p>Fixed in the environment (left): ⟦\dot p_a=\mathbf 0⟧.</p>`),
     () => S(RAW`<h2>Nodos agarrados</h2><p>Los sujeta la pinza (derecha), ⟦p_g⟧. Anclados y agarrados son los nodos <b>restringidos</b>, ⟦p_c⟧: sus posiciones se fijan desde fuera.</p>`,
@@ -4479,19 +4480,19 @@ mods.ex_part = (function(){
             RAW`<h2>Free nodes</h2><p>The rest, ⟦p_f⟧. <b>Click a node</b> to change its role.</p>
             <div class="callout">⟦n_c=${BEAM.c.length}⟧ (${BEAM.a.length} anchored, ${BEAM.g.length} gripped), ⟦n_f=${BEAM.f.length}⟧.</div>`),
     () => S(RAW`<h2>El Jacobiano ⟦J_{fc}⟧</h2>
-      <p>Derivando las fuerzas ⟦f=-Ap⟧ separadas en bloques, ec. (28):</p>
+      <p>Derivando las fuerzas ⟦f=-A\,p⟧ separadas en bloques, ec. (28):</p>
       ${EQ(RAW`-\begin{bmatrix}A_{cc}&A_{cf}\\A_{fc}&A_{ff}\end{bmatrix}\begin{bmatrix}\dot p_c\\\dot p_f\end{bmatrix}=\begin{bmatrix}\dot f_c\\\dot f_f\end{bmatrix}`)}
       <p>Cuasiestático: en cada nodo la fuerza total es nula en todo instante, y su derivada también. La fuerza externa sobre los nodos libres es nula o constante (p. ej. la gravedad), así que ⟦\dot f_f=\mathbf 0⟧ y, ec. (29)–(30):</p>
       ${EQ(RAW`\dot p_f=J_{fc}\,\dot p_c,\qquad J_{fc}=-A_{ff}^{-1}A_{fc}`)}
-      <p>Mueve la pinza: la viga entera se recoloca con esa multiplicación.</p>
+      <p>Mueve los nodos agarrados (como un bloque rígido; la pinza aparece en la parte 4): el resto de la viga se recoloca con esa multiplicación.</p>
       ${motionUI()}
       <div class="callout green"><b>⟦J_{fc}\in\mathbb R^{${3*BEAM.f.length}\times${3*BEAM.c.length}}⟧ es constante</b>: solo depende de la retícula.</div>`,
       RAW`<h2>The Jacobian ⟦J_{fc}⟧</h2>
-      <p>Differentiating the forces ⟦f=-Ap⟧ split into blocks, eq. (28):</p>
+      <p>Differentiating the forces ⟦f=-A\,p⟧ split into blocks, eq. (28):</p>
       ${EQ(RAW`-\begin{bmatrix}A_{cc}&A_{cf}\\A_{fc}&A_{ff}\end{bmatrix}\begin{bmatrix}\dot p_c\\\dot p_f\end{bmatrix}=\begin{bmatrix}\dot f_c\\\dot f_f\end{bmatrix}`)}
       <p>Quasi-static: at every node the total force is zero at all times, and so is its derivative. The external force on the free nodes is zero or constant (e.g. gravity), so ⟦\dot f_f=\mathbf 0⟧ and, eqs. (29)–(30):</p>
       ${EQ(RAW`\dot p_f=J_{fc}\,\dot p_c,\qquad J_{fc}=-A_{ff}^{-1}A_{fc}`)}
-      <p>Move the gripper: the whole beam repositions itself with that multiplication.</p>
+      <p>Move the gripped nodes (as a rigid block; the gripper comes in part 4): the rest of the beam repositions itself with that multiplication.</p>
       ${motionUI()}
       <div class="callout green"><b>⟦J_{fc}\in\mathbb R^{${3*BEAM.f.length}\times${3*BEAM.c.length}}⟧ is constant</b>: it only depends on the lattice.</div>`)
   ];
@@ -4529,7 +4530,7 @@ mods.ex_ctrl = (function(){
   let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [], tkind: "3d", law: "p", warm: null, rho: .1 }, axes, arrows = [], tgt = [], frameLbl, sLbl = [];
   M.init = function(){
     beamScene(M);
-    axes = new THREE.AxesHelper(.5); axes.material.linewidth = 3; M.scene.add(axes);
+    axes = new THREE.AxesHelper(.5); axes.material.depthTest = false; axes.renderOrder = 20; M.scene.add(axes);   // drawn on top: its lines coincide with lattice edges
     frameLbl = exLabel(M.scene, () => S("pinza $x_h$","gripper $x_h$"), "#c2187a", .3);
     for (let k = 0; k < 8; k++){ arrows.push(makeArrow(M.scene, 0x1f6fb2)); const t = EX.sphere(M.scene, 0xd62828, .09); t.material.transparent = true; t.material.opacity = .45; t.visible = false; tgt.push(t); sLbl.push(makeLabel(M.scene, "s" + (k+1), "#111", .22)); }
     M.onPick = q => { if (M.sub !== 0 || BEAM.role[q] !== "f") return; const i = BEAM.servo.indexOf(q); if (i >= 0) BEAM.servo.splice(i, 1); else if (BEAM.servo.length < 8) BEAM.servo.push(q); renderUI(); };
@@ -4684,7 +4685,7 @@ const yRot = (deg, c, h) => { const q = new THREE.Quaternion().setFromAxisAngle(
 
 // 1 · a 3D beam standing on the ground, grasped at the top by one arm
 mods.ex1 = makeAdv({ id: "ex1", chip: () => S("Ej. 1 · Viga","Ex. 1 · Beam"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
-  preset: { ...CAMP, scen: "ground", obj: "bar", arms: 1, task: "deform", robot: "ur5", diff: "medium", mu: .02 },
+  preset: { ...CAMP, vmaxA: .3, scen: "ground", obj: "bar", arms: 1, task: "deform", robot: "ur5", diff: "medium", mu: .02 },
   dims: { barV: { n: [3, 21, 3], sp: [50, 30, 50] } },   // 0.6 m tall, 10 cm × 10 cm section, a node every 3 cm along the length
   // targets: pure bending, never stretching. The top moves sideways by d (4–13 cm) in a random direction, drops so that its
   // distance to the base never exceeds the rest length, and tilts with the bend; a small turn about the vertical is added.
@@ -4705,7 +4706,7 @@ mods.ex1 = makeAdv({ id: "ex1", chip: () => S("Ej. 1 · Viga","Ex. 1 · Beam"), 
 
 // 2 · two arms squeeze a ring (circular or square), then rotate it — a sequence of targets
 mods.ex2 = makeAdv({ id: "ex2", chip: () => S("Ej. 2 · Anillo","Ex. 2 · Ring"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
-  preset: { ...CAMP, obj: "ring", arms: 2, task: "script", robot: "ur5", skin: true, mu: .02 },
+  preset: { ...CAMP, obj: "ring", arms: 2, task: "script", robot: "ur5", skin: true, mu: .02, vmaxA: .3 },   // MPC: 0.3 rad/s (rotations keep up with translations)
   title: () => S("Ejemplo 2 · Apretar y girar un anillo", "Example 2 · Squeeze and rotate a ring"),
   script: (() => {
     const squeeze = (ctx, k, f) => { const g = ctx.grips[k], W = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest), dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(); return g.hRest.clone().addScaledVector(dir, f * W); };

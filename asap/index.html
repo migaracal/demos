@@ -4875,7 +4875,7 @@ function makeAdv(opt){
   const GCOL = [0xc2187a, 0x7b3fe4, 0x0f9d8a, 0xe0711f];
   const T = 0.02;
   // ---------------- state ----------------
-  const cfg = { law: "p", mpcQ: 1, vmaxL: .05, vmaxA: .1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
+  const cfg = { law: "p", mpcQ: 1, mpcN: 10, vmaxL: .05, vmaxA: .1, obj: "bar", G: 2, nServo: 6, diff: "medium", task: "transport", lambda: 1.5, mu: 0.0, speed: 1, robot: "ur5", arms: 2,
                 grav: 0, look: "real", scen: "bi", skin: false, mesh: "solid", camFrame: false, sense: false, px: 1, depth: 2, calRot: 0, calTr: 0, act: 0, filt: 0, pert: .06 };
   if (opt.preset) Object.assign(cfg, opt.preset);
   let n = 0, nx, ny, nz, dim, d, y0, ijkOf = [], rest, posIdx, at = () => -1, drawEdges = [], sets = [];
@@ -5334,11 +5334,12 @@ function makeAdv(opt){
     if (cfg.sense && camTrue){ camViz.position.copy(camTrue.p); camViz.quaternion.copy(camTrue.R); }
     if (opt.frames){
       if (!camViz.userData.ax){
-        const ax = new THREE.AxesHelper(.12); camViz.add(ax); camViz.userData.ax = ax;
+        const ax = new THREE.AxesHelper(.12); ax.material.depthTest = false; ax.renderOrder = 20; camViz.add(ax); camViz.userData.ax = ax;   // on top of the camera body: no flicker
         const wl = new THREE.AxesHelper(.25); wl.position.y = .002; wl.renderOrder = 1; M.scene.add(wl); camViz.userData.w = wl;
         camViz.userData.lc = makeLabel(M.scene, "{C}", "#1f2933", .07); camViz.userData.lw = makeLabel(M.scene, "{W}", "#1f2933", .07);
       }
-      const U = camViz.userData; U.w.visible = U.lc.visible = U.lw.visible = cfg.sense;
+      // the world frame {W} only matters when the control is computed in it; with the camera frame (as in the paper) it is hidden
+      const U = camViz.userData; U.lc.visible = cfg.sense; U.w.visible = U.lw.visible = cfg.sense && !cfg.camFrame;
       U.lc.position.copy(camViz.position).add(new V(0, .12, 0)); U.lw.position.set(.06, .06, .06);
     }
   }
@@ -5401,8 +5402,8 @@ function makeAdv(opt){
       grips.forEach(g => { const d = g.h.clone().sub(g.hRest), q = g.R.clone().normalize(); if (q.w < 0){ q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w; }
         const sn = Math.hypot(q.x, q.y, q.z), ang = 2*Math.atan2(sn, q.w), k = sn > 1e-12 ? ang/sn : 2;
         dx0.push(d.x, d.y, d.z, q.x*k, q.y*k, q.z*k); vmax.push(cfg.vmaxL, cfg.vmaxL, cfg.vmaxL, cfg.vmaxA, cfg.vmaxA, cfg.vmaxA); dxmax.push(1, 1, 1, .5*Math.PI, .5*Math.PI, .5*Math.PI); });
-      const warm = mpcWarm && mpcWarm.length === 10*m ? Float64Array.from([...mpcWarm.slice(m), ...mpcWarm.slice(9*m)]) : null;
-      const r = LIN.mpc(J, e.map(x => -x), dx0, { N: 10, T: .02, q: cfg.mpcQ / 1000, vmax, dxmax, warm, rho: mpcRho });
+      const warm = mpcWarm && mpcWarm.length === cfg.mpcN*m ? Float64Array.from([...mpcWarm.slice(m), ...mpcWarm.slice((cfg.mpcN-1)*m)]) : null;
+      const r = LIN.mpc(J, e.map(x => -x), dx0, { N: cfg.mpcN, T: .02, q: cfg.mpcQ / 1000, vmax, dxmax, warm, rho: mpcRho });
       mpcWarm = r.V; mpcRho = r.rho; u = r.v; M._last = { en: Math.hypot(...e), v: u.map(x => +x.toExponential(2)), dx0: dx0.map(x => +x.toFixed(3)), Jn: J.map(r => Math.hypot(...r)).slice(0,6).map(x=>+x.toFixed(3)) };
     } else {
       const Jp = LIN.pinv(J, 1e-9, cfg.mu);
@@ -6062,7 +6063,7 @@ function makeAdv(opt){
          ${sliderHTML("x-vml", RAW`⟦v_h^{\max}⟧ ${S("lineal","linear")} (m/s)`, .01, .2, .01, cfg.vmaxL)}
          ${sliderHTML("x-vma", RAW`⟦v_h^{\max}⟧ angular (rad/s)`, .05, 1, .05, cfg.vmaxA)}
          ${sliderHTML("x-mpcq", RAW`⟦q⟧ (mm)`, .5, 10, .5, cfg.mpcQ)}
-         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s los giros de la pinza tardan más que las traslaciones; subir el límite angular lo acorta.`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s the gripper's rotations take longer than its translations; raising the angular limit shortens them.`)}</p>`
+         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s (artículo) los giros de la pinza tardan más que las traslaciones. Aquí la viga y el anillo usan ⟦0.3⟧ rad/s; las cintas, ⟦0.1⟧ rad/s y ⟦q=2.5⟧ mm (con más, derivan al rodar sobre su eje largo).`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s (paper) the gripper's rotations take longer than its translations. Here the beam and the ring use ⟦0.3⟧ rad/s; the belts, ⟦0.1⟧ rad/s and ⟦q=2.5⟧ mm (with more, they drift when rolling about their long axis).`)}</p>`
       : RAW`<div class="bigeq" style="font-size:17px">⟦v_h=\alpha\,J_{sh}^{+}\,(p_s^*-p_s)⟧</div>
          ${sliderHTML("x-lam",S(RAW`ganancia ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`,RAW`gain ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`),.2,5,.1,cfg.lambda)}
          ${sliderHTML("x-mu",S(RAW`amortiguamiento ⟦\mu⟧`,RAW`damping ⟦\mu⟧`),0,.2,.005,cfg.mu)}
