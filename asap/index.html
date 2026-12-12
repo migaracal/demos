@@ -5409,7 +5409,7 @@ function makeAdv(opt){
       const Jp = LIN.pinv(J, 1e-9, cfg.mu);
       u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));
     }     // proportional law: v_h = α J_sh⁺ (p_s* − p_s)
-    M._u = u.slice();
+    M._u = u.slice(); if (M._logOn){ (M._log = M._log || []).push({ t: tSim, u: u.slice(), e: e.slice(0, 3), J: J.slice(0, 3).map(r => r.slice()) }); if (M._log.length > 3000) M._log.shift(); }
     grips.forEach((g, k) => {
       const v = new V(u[6*k], u[6*k+1], u[6*k+2]), w = new V(u[6*k+3], u[6*k+4], u[6*k+5]);
       if (v.length() > VMAX) v.setLength(VMAX); if (w.length() > WMAX) w.setLength(WMAX);

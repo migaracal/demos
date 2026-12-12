@@ -3230,7 +3230,7 @@ function makeAdv(opt){
       const Jp = LIN.pinv(J, 1e-9, cfg.mu);
       u = Jp.map(row => cfg.lambda * row.reduce((s, x, j) => s + x*e[j], 0));
     }     // proportional law: v_h = α J_sh⁺ (p_s* − p_s)
-    M._u = u.slice();
+    M._u = u.slice(); if (M._logOn){ (M._log = M._log || []).push({ t: tSim, u: u.slice(), e: e.slice(0, 3), J: J.slice(0, 3).map(r => r.slice()) }); if (M._log.length > 3000) M._log.shift(); }
     grips.forEach((g, k) => {
       const v = new V(u[6*k], u[6*k+1], u[6*k+2]), w = new V(u[6*k+3], u[6*k+4], u[6*k+5]);
       if (v.length() > VMAX) v.setLength(VMAX); if (w.length() > WMAX) w.setLength(WMAX);
@@ -4179,12 +4179,12 @@ mods.ex_triad = (function(){
       ${EQ(RAW`E_\ell=\frac12\Big(\big\|\tfrac12(p'_{\alpha_\ell}-p'_{\gamma_\ell})-p'_{\alpha_\ell}\big\|^2+\|p'_{\beta_\ell}\|^2+\big\|\tfrac12(p'_{\gamma_\ell}-p'_{\alpha_\ell})-p'_{\gamma_\ell}\big\|^2\Big)`)}
       <p>Como ⟦p'_{\alpha_\ell}+p'_{\beta_\ell}+p'_{\gamma_\ell}=\mathbf 0⟧, los tres términos son ⟦\tfrac12p'_{\beta_\ell}⟧, ⟦-p'_{\beta_\ell}⟧ y ⟦\tfrac12p'_{\beta_\ell}⟧, y con ⟦p'_{\beta_\ell}=-\tfrac13(${pa}-2${pb}+${pg})⟧:</p>
       ${EQ(RAW`E_\ell=\tfrac34\|p'_{\beta_\ell}\|^2=\frac1{12}\,\|${pa}-2${pb}+${pg}\|^2=\frac13\,\big\|${pb}-\tfrac12(${pa}+${pg})\big\|^2`)}
-      <p>Es proporcional al cuadrado de la distancia de ⟦\beta_\ell⟧ al punto medio de ⟦\alpha_\ell⟧ y ⟦\gamma_\ell⟧ (dibujado con ○). Ojo: el vector dentro de la norma es el doble de ese vector y de sentido contrario, ⟦${pa}-2${pb}+${pg}=2\big(\tfrac12(${pa}+${pg})-${pb}\big)⟧. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`,
+      <p>Es proporcional al cuadrado de la distancia de ⟦\beta_\ell⟧ al punto medio de ⟦\alpha_\ell⟧ y ⟦\gamma_\ell⟧ (dibujado con ○). ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`,
       RAW`<h2>4. What is left is the energy</h2><p>The grey lines are what the optimal copy cannot explain. With the optimal ⟦s_\ell,R_\ell,t_\ell⟧, the energy (2) becomes, eq. (22):</p>
       ${EQ(RAW`E_\ell=\frac12\Big(\big\|\tfrac12(p'_{\alpha_\ell}-p'_{\gamma_\ell})-p'_{\alpha_\ell}\big\|^2+\|p'_{\beta_\ell}\|^2+\big\|\tfrac12(p'_{\gamma_\ell}-p'_{\alpha_\ell})-p'_{\gamma_\ell}\big\|^2\Big)`)}
       <p>Since ⟦p'_{\alpha_\ell}+p'_{\beta_\ell}+p'_{\gamma_\ell}=\mathbf 0⟧, the three terms are ⟦\tfrac12p'_{\beta_\ell}⟧, ⟦-p'_{\beta_\ell}⟧ and ⟦\tfrac12p'_{\beta_\ell}⟧, and with ⟦p'_{\beta_\ell}=-\tfrac13(${pa}-2${pb}+${pg})⟧:</p>
       ${EQ(RAW`E_\ell=\tfrac34\|p'_{\beta_\ell}\|^2=\frac1{12}\,\|${pa}-2${pb}+${pg}\|^2=\frac13\,\big\|${pb}-\tfrac12(${pa}+${pg})\big\|^2`)}
-      <p>It is proportional to the squared distance from ⟦\beta_\ell⟧ to the midpoint of ⟦\alpha_\ell⟧ and ⟦\gamma_\ell⟧ (drawn as ○). Note: the vector inside the norm is twice that vector and points the other way, ⟦${pa}-2${pb}+${pg}=2\big(\tfrac12(${pa}+${pg})-${pb}\big)⟧. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`),
+      <p>It is proportional to the squared distance from ⟦\beta_\ell⟧ to the midpoint of ⟦\alpha_\ell⟧ and ⟦\gamma_\ell⟧ (drawn as ○). ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></p>`),
     () => S(RAW`<h2>5. Forma matricial</h2><p>Con ⟦\tilde p_\ell=[${pa}^\top,${pb}^\top,${pg}^\top]^\top\in\mathbb R^9⟧, ec. (23)–(24):</p>
       ${EQ(RAW`\begin{gathered}E_\ell=\frac12\,\tilde p_\ell^\top(B\otimes I_3)\,\tilde p_\ell,\\ B=${texMat(Bm, true)}\end{gathered}`, "font-size:19px")}
       <div class="callout green"><b>⟦B⟧ es constante</b>: la misma para todos los conjuntos y cualquier configuración. De aquí saldrá un Jacobiano constante. ⟦E_\ell=⟧ <b><span id="ex-E"></span></b></div>`,
@@ -4448,7 +4448,9 @@ mods.ex_part = (function(){
   M.setSub = k => { M.sub = k; renderUI(); };
   M.tick = () => {
     const k = M.sub, d2r = THREE.MathUtils.degToRad, is3 = st.mode === "3d";
-    const R = is3 ? new THREE.Quaternion().setFromEuler(new THREE.Euler(d2r(st.r[0]), d2r(st.r[1]), d2r(st.r[2]), "XYZ"))
+    // 3D: the three angles are the components of a rotation vector in the fixed axes (no Euler order, so no axis is the block's own)
+    const rv = new V(d2r(st.r[0]), d2r(st.r[1]), d2r(st.r[2])), ang = rv.length();
+    const R = is3 ? (ang > 1e-12 ? new THREE.Quaternion().setFromAxisAngle(rv.clone().divideScalar(ang), ang) : new THREE.Quaternion())
                   : new THREE.Quaternion().setFromAxisAngle(new V(0,0,1), d2r(st.rz));
     const h = BEAM.hRest().add(is3 ? new V(...st.t) : new V(0, st.ty, 0));
     axes.visible = k >= 4 && is3; axes.position.copy(h); axes.quaternion.copy(R);
@@ -4466,7 +4468,8 @@ mods.ex_part = (function(){
     const seg = `<div class="row"><span class="seg"><button id="ex-m2" class="${st.mode === "2d" ? "on" : ""}">${S("En el plano","In the plane")}</button><button id="ex-m3" class="${st.mode === "3d" ? "on" : ""}">${S("En 3D","In 3D")}</button></span></div>`;
     if (st.mode === "2d") return seg + sliderHTML("ex-ty", S("subir / bajar los nodos agarrados","raise / lower the gripped nodes"), -1, 1, .02, st.ty) + sliderHTML("ex-rz", S("girar los nodos agarrados (°)","rotate the gripped nodes (°)"), -60, 60, 1, st.rz);
     return seg + ["x","y","z"].map((a, i) => sliderHTML("ex-t" + i, S(`mover en ${a}`,`move along ${a}`), -1, 1, .02, st.t[i])).join("")
-               + ["x","y","z"].map((a, i) => sliderHTML("ex-r" + i, S(`girar sobre ${a} (°)`,`rotate about ${a} (°)`), -60, 60, 1, st.r[i])).join("");
+               + ["x","y","z"].map((a, i) => sliderHTML("ex-r" + i, S(`girar sobre ${a} fijo (°)`,`rotate about fixed ${a} (°)`), -60, 60, 1, st.r[i])).join("")
+               + `<p class="note">${S("Los tres giros son las componentes del vector de rotación en los ejes fijos de la escena: con uno solo distinto de cero, es un giro alrededor de ese eje fijo.","The three rotations are the components of the rotation vector in the scene's fixed axes: with only one of them non-zero, it is a turn about that fixed axis.")}</p>`;
   };
   const T = [
     () => S(RAW`<h2>Una viga</h2><p>Una viga (${BEAM.nz > 1 ? "retícula 3D de 9 × 3 × 3 nodos" : "retícula 2D de 9 × 3 nodos"}; cámbiala arriba) con energía ⟦E=\tfrac12\,p^\top A\,p⟧. Para manipularla, sus nodos se reparten en grupos.</p>`,
