@@ -3546,7 +3546,7 @@ function makeAdv(opt){
     edgeLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x8a9aab })); edgeLines.frustumCulled = false; M.scene.add(edgeLines);
     errLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color: 0xd62828, dashSize: .015, gapSize: .01 })); errLines.frustumCulled = false; M.scene.add(errLines);
     for (let k = 0; k < 12; k++){
-      const t = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshStandardMaterial({ color: 0xd62828, transparent: true, opacity: .45, depthWrite: false })); t.visible = false; M.scene.add(t); tgtObjs.push(t);
+      const t = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshStandardMaterial({ color: 0xd62828, transparent: true, opacity: .55, depthWrite: false })); t.visible = false; M.scene.add(t); tgtObjs.push(t);
       const sp = makeLabel(M.scene, "s" + (k+1), "#111111", .2); sp.visible = false; sLbl.push(sp);
     }
     for (let k = 0; k < 4; k++){ const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({ color: GCOL[k], transparent: true, opacity: .28, depthWrite: false })); b.visible = false; M.scene.add(b); gBoxes.push(b); }
@@ -3693,9 +3693,13 @@ function makeAdv(opt){
     if (skin) skin.update(p);
     edgeLines.visible = !skin;
     const r = cfg.obj === "dlo" ? Math.max(d * .3, .006) : d * .14;
+    // servoed nodes and their targets are sized from the object's size too, so they stay visible on large or finely
+    // meshed objects (strip, cloth): at least 2 % (node) and 3 % (target) of the object's diagonal
+    if (draw.n !== n || !draw.diag){ const lo = new V(1e9,1e9,1e9), hi = new V(-1e9,-1e9,-1e9); for (let q = 0; q < n; q++){ const v = new V(p[3*q], p[3*q+1], p[3*q+2]); lo.min(v); hi.max(v); } draw.diag = hi.distanceTo(lo); draw.n = n; }
+    const rS = Math.max(r*1.6, .02*draw.diag), rT = Math.max(r*2.4, .03*draw.diag);
     const isS = new Uint8Array(n); servo.forEach(q => isS[q] = 1);
     for (let q = 0; q < MAXN; q++){
-      if (q < n){ dummy.position.set(p[3*q], p[3*q+1], p[3*q+2]); dummy.scale.setScalar(isS[q] ? r*1.6 : role[q] ? r*1.2 : (skin ? 1e-5 : r)); }
+      if (q < n){ dummy.position.set(p[3*q], p[3*q+1], p[3*q+2]); dummy.scale.setScalar(isS[q] ? rS : role[q] ? r*1.2 : (skin ? 1e-5 : r)); }
       else { dummy.position.set(0,-50,0); dummy.scale.setScalar(1e-5); }
       dummy.updateMatrix(); inst.setMatrixAt(q, dummy.matrix);
       if (q < n){
@@ -3711,9 +3715,9 @@ function makeAdv(opt){
     const el = [];
     tgtObjs.forEach((t, k) => {
       const ok = k < target.length && target[k]; t.visible = !!ok; sLbl[k].visible = k < servo.length;
-      if (k < servo.length){ sLbl[k].scale.set(d*1.8, d*.9, 1); sLbl[k].position.copy(P3(p, servo[k])).add(new V(0, d*.55, 0)); }
+      if (k < servo.length){ const ls = Math.max(d, rS*5); sLbl[k].scale.set(ls*1.8, ls*.9, 1); sLbl[k].position.copy(P3(p, servo[k])).add(new V(0, rS*1.2 + ls*.3, 0)); }
       if (!ok){ t.position.set(0,-50,0); return; }
-      t.scale.setScalar(r*2.4); t.position.copy(target[k]); const s = P3(p, servo[k]); el.push(s.x,s.y,s.z,target[k].x,target[k].y,target[k].z);
+      t.scale.setScalar(rT); t.position.copy(target[k]); const s = P3(p, servo[k]); el.push(s.x,s.y,s.z,target[k].x,target[k].y,target[k].z);
     });
     errLines.geometry.dispose(); errLines.geometry = new THREE.BufferGeometry(); errLines.geometry.setAttribute("position", new THREE.Float32BufferAttribute(el, 3)); errLines.computeLineDistances();
     gBoxes.forEach((b, k) => {
