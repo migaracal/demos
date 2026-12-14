@@ -3360,8 +3360,8 @@ function makeAdv(opt){
   // advance the background target computation for at most `budget` ms
   function runTargetJob(budget){
     if (!tgtJob) return;
-    const t0 = performance.now();
-    while (performance.now() - t0 < budget){
+    const now = window.__realNow || (() => performance.now()), t0 = now();     // real time, also while recording
+    while (now() - t0 < budget){
       const r = tgtJob.next();
       if (r.done){ tgtJob = null; target = r.value; if (r.value.cacheKey) tCache[r.value.cacheKey] = r.value.map(v => v.clone()); tSim = 0; hist = []; return; }
     }
@@ -3505,7 +3505,7 @@ function makeAdv(opt){
     return out;
   });
   M._setupTime = () => { const t = performance.now(); const e = setup(); return [performance.now() - t, e]; };
-  M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE, t: tSim, busy: !!tgtJob, pose: grips.map(g => { const q = g.R.clone().normalize(); if (q.w < 0){ q.x=-q.x; q.y=-q.y; q.z=-q.z; q.w=-q.w; } const sn = Math.hypot(q.x,q.y,q.z), k = sn > 1e-12 ? 2*Math.atan2(sn,q.w)/sn : 2; return [g.h.x, g.h.y, g.h.z, q.x*k, q.y*k, q.z*k]; }), u: M._u || null, lim: grips.map(g => { const m = g.robot && g.robot.model; return m && m.lo ? +Math.min(...g.robot.q.map((v, i) => Math.min(v - m.lo[i], m.hi[i] - v))).toFixed(2) : null; }), marg: ROB ? grips.map(g => +armMargin(g, g.robot.q).toFixed(3)) : null });
+  M._dbg = () => ({ why: lastIkWhy, fails: grips.map(g => g.nFail || 0), q: grips.map(g => g.robot && g.robot.q.map(v => +v.toFixed(2))), servo: servo.length, rmse: lastRMSE, t: tSim, busy: !!tgtJob, on: ctrlOn, pose: grips.map(g => { const q = g.R.clone().normalize(); if (q.w < 0){ q.x=-q.x; q.y=-q.y; q.z=-q.z; q.w=-q.w; } const sn = Math.hypot(q.x,q.y,q.z), k = sn > 1e-12 ? 2*Math.atan2(sn,q.w)/sn : 2; return [g.h.x, g.h.y, g.h.z, q.x*k, q.y*k, q.z*k]; }), u: M._u || null, lim: grips.map(g => { const m = g.robot && g.robot.model; return m && m.lo ? +Math.min(...g.robot.q.map((v, i) => Math.min(v - m.lo[i], m.hi[i] - v))).toFixed(2) : null; }), marg: ROB ? grips.map(g => +armMargin(g, g.robot.q).toFixed(3)) : null });
   function armMargin(g, q){ const J = gripJac(g, q).slice(0, 3); return Math.min(...LIN.svd(J).sv.slice(0, 3)); }
   M._margin = () => grips.map(g => g.robot ? +armMargin(g, g.robot.q).toFixed(3) : null);
   function reachable(g, h, R){ return !!ikFor(g, h, R, g.robot.q); }
@@ -4105,6 +4105,7 @@ mods.ex_triad = (function(){
   };
   M.enter = () => { M.orbit.enabled = true; drag.activate(); };
   M.exit = () => { M.orbit.enabled = false; drag.deactivate(); };
+  M._nodes = () => nodes;
   M.setSub = k => { M.sub = k; if (k >= 1 && k <= 3){ anim = 0; animT = performance.now(); } else anim = 1; renderUI(); };
   const P = () => nodes.map(n => n.position.clone());
   // optimal similarity fit of the rest shape (−1, 0, 1)·u to the current nodes:
@@ -4263,6 +4264,7 @@ mods.ex_lattice = (function(){
     if (chain() && active === M) drag.activate();
   }
   M.enter = () => { M.orbit.enabled = true; if (chain()) drag.activate(); };
+  M._nodes = () => nodes; M._sel = k => { sel = k; renderUI(); };
   M.exit = () => { M.orbit.enabled = false; drag && drag.deactivate(); };
   M.setSub = k => { M.sub = k; build(); renderUI(); };
   // forces of set s on its three nodes: −(B ⊗ I₃) p̃_ℓ
@@ -4445,6 +4447,7 @@ mods.ex_part = (function(){
   };
   M.enter = () => { M.orbit.enabled = true; };
   M.exit = () => { M.orbit.enabled = false; };
+  M._st = () => st;
   M.setSub = k => { M.sub = k; renderUI(); };
   M.tick = () => {
     const k = M.sub, d2r = THREE.MathUtils.degToRad, is3 = st.mode === "3d";
@@ -4884,8 +4887,18 @@ mods.ex7 = makeAdv({ id: "ex7", chip: () => S("Ej. 7 · Fallo: contacto","Ex. 7 
 
 // ---------- main loop ----------
 let last = performance.now();
+// recording hook (off unless a recording script turns it on): frames are advanced by hand with a fixed dt and a virtual clock
+// (performance.now is replaced by the recorder before the page loads), and each frame is read back from the WebGL canvas
+window.__rec = { on: false, frame(dt, jpg = true){
+  if (window.__vt != null) window.__vt += dt * 1000;
+  if (!active) return null;
+  if (active.tick) active.tick(dt, (window.__vt || 0) / 1000);
+  if (active.scene){ active.orbit.update(); renderer.render(active.scene, active.camera); }
+  return jpg ? renderer.domElement.toDataURL("image/jpeg", .93) : null;
+}, mods, setTab: k => setTab(k), renderUI: () => renderUI() };
 function loop(now){
   requestAnimationFrame(loop);
+  if (window.__rec.on) return;
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (!active) return;
   if (active.tick) active.tick(dt, now / 1000);
