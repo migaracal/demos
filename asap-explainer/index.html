@@ -2870,7 +2870,7 @@ function makeAdv(opt){
   function autoServo(k){
     let free = [...Array(n).keys()].filter(q => role[q] === 0);
     if (!free.length) return [];
-    if (cfg.sense){ const vis = visibleNodes(p && p.length === 3*n ? p : null), fv = free.filter(q => vis[q]); if (fv.length >= Math.min(k, 3)) free = fv; }
+    if (cfg.sense || opt.visPick){ const vis = visibleNodes(p && p.length === 3*n ? p : null), fv = free.filter(q => vis[q]); if (fv.length >= Math.min(k, 3)) free = fv; }
     // spread over the object: start from the free node farthest from all grippers, then farthest-point sampling
     const gc = grips.length ? grips.map(g => g.hRest) : [objCenter];
     let first = free.reduce((b, q) => Math.min(...gc.map(c => R3(q).distanceTo(c))) > Math.min(...gc.map(c => R3(b).distanceTo(c))) ? q : b, free[0]);
@@ -3888,7 +3888,7 @@ function makeAdv(opt){
          ${sliderHTML("x-vml", RAW`⟦v_h^{\max}⟧ ${S("lineal","linear")} (m/s)`, .01, .2, .01, cfg.vmaxL)}
          ${sliderHTML("x-vma", RAW`⟦v_h^{\max}⟧ angular (rad/s)`, .05, 1, .05, cfg.vmaxA)}
          ${sliderHTML("x-mpcq", RAW`⟦q⟧ (mm)`, .5, 10, .5, cfg.mpcQ)}
-         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s (artículo) los giros de la pinza tardan más que las traslaciones. Aquí la viga y el anillo usan ⟦0.3⟧ rad/s; las cintas, ⟦0.1⟧ rad/s y ⟦q=2.5⟧ mm (con más, derivan al rodar sobre su eje largo).`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s (paper) the gripper's rotations take longer than its translations. Here the beam and the ring use ⟦0.3⟧ rad/s; the belts, ⟦0.1⟧ rad/s and ⟦q=2.5⟧ mm (with more, they drift when rolling about their long axis).`)}</p>`
+         <p class="note">${S(RAW`Con estos pesos las velocidades suelen estar saturadas: el error baja casi en línea recta. Con ⟦0.1⟧ rad/s (artículo) los giros de la pinza tardan más que las traslaciones. Aquí la viga usa ⟦0.03⟧ m/s y ⟦0.15⟧ rad/s (frena con más suavidad); el anillo, ⟦0.3⟧ rad/s; las cintas, ⟦0.1⟧ rad/s y ⟦q=2.5⟧ mm (con más, derivan al rodar sobre su eje largo).`,RAW`With these weights the velocities are usually saturated: the error falls almost in a straight line. At ⟦0.1⟧ rad/s (paper) the gripper's rotations take longer than its translations. Here the beam uses ⟦0.03⟧ m/s and ⟦0.15⟧ rad/s (it stops more gently); the ring, ⟦0.3⟧ rad/s; the strips, ⟦0.1⟧ rad/s and ⟦q=2.5⟧ mm (with more, they drift when rolling about their long axis).`)}</p>`
       : RAW`<div class="bigeq" style="font-size:17px">⟦v_h=\alpha\,J_{sh}^{+}\,(p_s^*-p_s)⟧</div>
          ${sliderHTML("x-lam",S(RAW`ganancia ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`,RAW`gain ⟦\alpha⟧ (⟦\mathrm{s}^{-1}⟧)`),.2,5,.1,cfg.lambda)}
          ${sliderHTML("x-mu",S(RAW`amortiguamiento ⟦\mu⟧`,RAW`damping ⟦\mu⟧`),0,.2,.005,cfg.mu)}
@@ -3905,7 +3905,7 @@ function makeAdv(opt){
     <h2>${S("Configuración","Setup")}</h2>
     ${ROB ? `<div style="margin-bottom:6px"><span class="tlabel">${S("Escenario","Scenario")}</span> <span class="seg"><button data-xscen="bi" class="${cfg.scen==="bi"?"on":""}">${S("Agarrado por los lados","Held from the sides")}</button><button data-xscen="ground" class="${cfg.scen==="ground"?"on":""}">${S("Apoyado abajo, un brazo desde arriba","Held from below, one arm from above")}</button></span></div>` : ""}
     ${GROUNDED() ? `<div class="note">${S("La barra se pone de pie y la lámina vertical; sus dos capas inferiores están ancladas al suelo y un solo brazo agarra desde arriba un parche de las dos capas superiores. Solo tiene sentido la tarea de deformar.","The bar stands upright and the sheet vertical; their two bottom layers are anchored to the ground and a single arm grasps a patch of the two top layers from above. Only the deformation task makes sense.")}</div>` : ""}
-    <div><span class="tlabel">${S("Objeto","Object")}</span> <span class="seg"><button data-xobj="bar" class="${cfg.obj==="bar"?"on":""}">${S("Barra 3D","3D bar")}</button><button data-xobj="sheet" class="${cfg.obj==="sheet"?"on":""}">${S("Lámina 2D","2D sheet")}</button><button data-xobj="sqring" class="${cfg.obj==="sqring"?"on":""}">${S("Anillo cuadrado","Square ring")}</button><button data-xobj="ring" class="${cfg.obj==="ring"?"on":""}">${S("Anillo circular","Circular ring")}</button><button data-xobj="belt2" class="${cfg.obj==="belt2"?"on":""}">${S("Cinta 2D","2D belt")}</button><button data-xobj="belt3" class="${cfg.obj==="belt3"?"on":""}">${S("Cinta 3D","3D belt")}</button>${GROUNDED() ? "" : `<button data-xobj="dlo" class="${cfg.obj==="dlo"?"on":""}">${S("Cable (DLO)","Cable (DLO)")}</button>`}${GROUNDED() ? "" : `<button data-xobj="cloth" class="${cfg.obj==="cloth"?"on":""}">${S("Tela","Cloth")}</button>`}<button data-xobj="tab4" class="${cfg.obj==="tab4"?"on":""}">${S("Pestaña 4","Tab 4")}</button></span></div>
+    <div><span class="tlabel">${S("Objeto","Object")}</span> <span class="seg"><button data-xobj="bar" class="${cfg.obj==="bar"?"on":""}">${S("Barra 3D","3D bar")}</button><button data-xobj="sheet" class="${cfg.obj==="sheet"?"on":""}">${S("Lámina 2D","2D sheet")}</button><button data-xobj="sqring" class="${cfg.obj==="sqring"?"on":""}">${S("Anillo cuadrado","Square ring")}</button><button data-xobj="ring" class="${cfg.obj==="ring"?"on":""}">${S("Anillo circular","Circular ring")}</button><button data-xobj="belt2" class="${cfg.obj==="belt2"?"on":""}">${S("Cinta 2D","2D strip")}</button><button data-xobj="belt3" class="${cfg.obj==="belt3"?"on":""}">${S("Cinta 3D","3D strip")}</button>${GROUNDED() ? "" : `<button data-xobj="dlo" class="${cfg.obj==="dlo"?"on":""}">${S("Cable (DLO)","Cable (DLO)")}</button>`}${GROUNDED() ? "" : `<button data-xobj="cloth" class="${cfg.obj==="cloth"?"on":""}">${S("Tela","Cloth")}</button>`}<button data-xobj="tab4" class="${cfg.obj==="tab4"?"on":""}">${S("Pestaña 4","Tab 4")}</button></span></div>
     <div class="note">${S("«Pestaña 4» usa la retícula actual de esa pestaña, incluidas las formas de la biblioteca (C, anillo, L, U, figura humana) y las que hayas guardado.","“Tab 4” uses that tab's current lattice, including the library shapes (C, ring, L, U, human figure) and those you have saved.")} ${n} ${S("nodos","nodes")}.</div>
     ${dimsHTML()}
     <div style="margin-top:6px"><span class="tlabel">${S("Aspecto del objeto","Object look")}</span> <span class="seg"><button data-xskin="0" class="${!cfg.skin?"on":""}">${S("Retícula","Lattice")}</button><button data-xskin="1" class="${cfg.skin?"on":""}">${S("Objeto real (malla ligada)","Real object (bound mesh)")}</button></span></div>
@@ -4401,6 +4401,7 @@ function makeBeam(nz){
   return B;
 }
 let BEAM = makeBeam(1), BEAM_VER = 0;
+window.__beam = () => BEAM;          // for the recording scripts
 const BEAM_SCENES = [];
 // switch between the flat (nz = 1) and the thick (nz = 3) lattice: rebuild the beam and the node spheres of every scene using it
 function setBeamDim(nz){
@@ -4537,9 +4538,10 @@ mods.ex_ctrl = (function(){
   M.group = () => S("Jacobianos","Jacobians");
   M.title = () => S("Del Jacobiano al control","From the Jacobian to control");
   M.chip = () => S("Control","Control");
-  let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [], tkind: "3d", law: "p", warm: null, rho: .1 }, axes, arrows = [], tgt = [], frameLbl, sLbl = [];
+  let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [], tkind: "3d", law: "p", warm: null, rho: .1 }, axes, arrows = [], tgt = [], frameLbl, sLbl = [], vArr, wArr;
   M.init = function(){
     beamScene(M);
+    vArr = makeArrow(M.scene, 0xc2187a); wArr = makeArrow(M.scene, 0x7048e8); vArr.g.visible = wArr.g.visible = false;   // the gripper's twist: linear v and angular ω
     axes = new THREE.AxesHelper(.5); axes.material.depthTest = false; axes.renderOrder = 20; M.scene.add(axes);   // drawn on top: its lines coincide with lattice edges
     frameLbl = exLabel(M.scene, () => S("pinza $x_h$","gripper $x_h$"), "#c2187a", .3);
     for (let k = 0; k < 8; k++){ arrows.push(makeArrow(M.scene, 0x1f6fb2)); const t = EX.sphere(M.scene, 0xd62828, .09); t.material.transparent = true; t.material.opacity = .45; t.visible = false; tgt.push(t); sLbl.push(makeLabel(M.scene, "s" + (k+1), "#111", .22)); }
@@ -4549,6 +4551,7 @@ mods.ex_ctrl = (function(){
   let ver = -1;
   M.enter = () => { M.orbit.enabled = true; BEAM.solve(); if (ver !== BEAM_VER){ ver = BEAM_VER; st.h = BEAM.hRest(); st.R.identity(); st.target = null; st.run = false; st.hist = []; } if (!st.h || !BEAM.g.length) st.h = BEAM.hRest(); };
   M.exit = () => { M.orbit.enabled = false; st.run = false; };
+  M._st = () => st;
   M.setSub = k => { M.sub = k; st.run = false; if (k < 3){ st.h = BEAM.hRest(); st.R.identity(); st.target = null; } renderUI(); };
   // J_sh = J_sg G_gh: each gripped node moves as v + ω × r_i, i.e. its block of G_gh is [I₃, −[r_i]×]
   const skew = r => [[0,-r.z,r.y],[r.z,0,-r.x],[-r.y,r.x,0]];
@@ -4598,11 +4601,13 @@ mods.ex_ctrl = (function(){
     const J = M.sub === 2 ? Jsh(P) : null, u = st.v.concat(st.w);
     arrows.forEach((a, k) => { if (!J || k >= BEAM.servo.length){ a.g.visible = false; return; }
       const vel = new V(...[0,1,2].map(c => J[3*k+c].reduce((s, x, j) => s + x*u[j], 0))); setArrow(a, P[BEAM.servo[k]], vel.multiplyScalar(.8)); });
+    // the chosen twist itself, at the gripper (same scale as the blue arrows): v in magenta, ω (along its axis) in violet
+    if (M.sub === 2){ setArrow(vArr, st.h, new V(...st.v).multiplyScalar(.8)); setArrow(wArr, st.h, new V(...st.w).multiplyScalar(.8)); } else vArr.g.visible = wArr.g.visible = false;
     tgt.forEach((t, k) => { t.visible = M.sub === 3 && !!st.target && k < BEAM.servo.length; if (t.visible) t.position.copy(st.target[k]); });
     sLbl.forEach((l, k) => { l.visible = k < BEAM.servo.length; if (l.visible) l.position.copy(P[BEAM.servo[k]]).add(new V(0, .2, 0)); });
   };
   M.toolbar = () => M.sub === 3 ? `<button id="ex-run" class="primary">${st.run ? "⏸ " + S("Pausa","Pause") : "▶ " + S("Controlar","Control")}</button><button id="ex-tgt">${S("Nuevo objetivo","New target")}</button><button id="ex-home">${S("Pinza a reposo","Gripper to rest")}</button>` + exResetBtn() : exResetBtn();
-  M.legend = () => RAW`<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")}</div><div><span class="dot" style="background:#111"></span>${S("Servocontrolados","Servoed")} ⟦p_s⟧</div>${M.sub === 3 ? RAW`<div><span class="dot" style="background:#d62828"></span>${S("Objetivos","Targets")} ⟦p_s^*⟧</div>` : ""}`;
+  M.legend = () => RAW`<div><span class="dot" style="background:#a16207"></span>${S("Anclados","Anchored")}</div><div><span class="dot" style="background:#c2187a"></span>${S("Agarrados","Gripped")}</div><div><span class="dot" style="background:#2f9e44"></span>${S("Libres","Free")}</div><div><span class="dot" style="background:#111"></span>${S("Servocontrolados","Servoed")} ⟦p_s⟧</div>${M.sub === 3 ? RAW`<div><span class="dot" style="background:#d62828"></span>${S("Objetivos","Targets")} ⟦p_s^*⟧</div>` : ""}${M.sub === 2 ? RAW`<div><span class="dot" style="background:#c2187a"></span>⟦v⟧</div><div><span class="dot" style="background:#7048e8"></span>⟦\boldsymbol\omega⟧</div><div><span class="dot" style="background:#1f6fb2"></span>⟦\dot p_s=J_{sh}\,v_h⟧</div>` : ""}`;
   M.hint = () => M.sub === 0 ? S("Haz clic en nodos libres para elegir los servocontrolados","Click free nodes to choose the servoed ones") : S("Arrastra el fondo para girar la vista","Drag the background to rotate the view");
   const twistSliders = () => [S("lineal x","linear x"), S("lineal y","linear y"), S("lineal z","linear z"), S("angular x","angular x"), S("angular y","angular y"), S("angular z","angular z")].map((l, i) => sliderHTML("ex-u" + i, l, -1, 1, .05, i < 3 ? st.v[i] : st.w[i-3])).join("");
   const lawUI = () => RAW`<div class="row"><span class="tlabel">${S("Ley","Law")}</span> <span class="seg"><button id="ex-lp" class="${st.law !== "mpc" ? "on" : ""}">${S("Proporcional","Proportional")}</button><button id="ex-lm" class="${st.law === "mpc" ? "on" : ""}">${S("MPC del artículo","Paper's MPC")}</button></span></div>`
@@ -4675,9 +4680,9 @@ const exHow = (seq) => `<div class="note">${seq ? S("Pulsa <b>▶</b> para empez
   : S("Pulsa <b>▶</b> para empezar y <b>Nuevo objetivo</b> para otro.","Press <b>▶</b> to start and <b>New target</b> for another one.")}</div>`;
 const exPath = () => `<p class="note">${S("Cada objetivo es la forma que toma el objeto simulado con las pinzas en unas poses dadas, así que es alcanzable. Si un brazo no puede llegar con holgura, el movimiento rígido y después la deformación se reducen.","Each target is the shape the simulated object takes with the grippers at given poses, so it is reachable. If an arm cannot get there with room to spare, the rigid motion and then the deformation are scaled down.")}</p>`;
 const exCtrl = api => `${api.errorHTML()}<h2>${S("Control","Control")}</h2>${api.gainSliders()}`;
-// perception: as in the paper, a fixed camera {C} measures the servoed nodes, and the control is computed in its frame
-const exCam = () => `<details class="adv"><summary>${S("Percepción: la cámara {C}","Perception: the camera {C}")}</summary><p>${S(RAW`Como en el artículo, una cámara fija (ejes ⟦\{C\}⟧; el recuadro muestra lo que ve) mide los nodos servocontrolados, y ⟦p_s⟧, ⟦p_s^*⟧ y ⟦J_{sh}⟧ se expresan en su marco. El ruido de imagen y el error de calibración están en «Más ajustes» (empiezan a cero).`,RAW`As in the paper, a fixed camera (axes ⟦\{C\}⟧; the inset shows what it sees) measures the servoed nodes, and ⟦p_s⟧, ⟦p_s^*⟧ and ⟦J_{sh}⟧ are expressed in its frame. Image noise and calibration error are under “More settings” (they start at zero).`)}</p></details>`;
-const CAMP = { sense: true, camFrame: true, px: 0, depth: 0, law: "p" };   // proportional law by default; the paper's MPC is one click away
+// perception: as in the paper, a fixed sensor gives the 3D positions of the servoed nodes (exact by default; a simulated RGB-D camera {C} is an option)
+const exCam = () => `<details class="adv"><summary>${S("Percepción","Perception")}</summary><p>${S(RAW`Como en el artículo, un sensor fijo da las posiciones 3D de los nodos servocontrolados ⟦p_s⟧; aquí, por defecto, sin error. En «Más ajustes» puedes cambiarlo por una cámara RGB-D simulada ⟦\{C\}⟧ con ruido de imagen y error de calibración: mide (u, v, profundidad) y reconstruye los puntos 3D.`,RAW`As in the paper, a fixed sensor gives the 3D positions of the servoed nodes ⟦p_s⟧; here, by default, without error. Under “More settings” you can replace it by a simulated RGB-D camera ⟦\{C\}⟧ with image noise and calibration error: it measures (u, v, depth) and rebuilds the 3D points.`)}</p></details>`;
+const CAMP = { sense: false, camFrame: true, px: 0, depth: 0, law: "p" };   // exact 3D positions; proportional law by default; the paper's MPC is one click away
 const exGroup = () => S("Ejemplos","Examples");
 // a deformation (per-gripper poses about the rest pose) followed by a rigid motion of the whole object about its centre:
 // rotation Rq and translation t. If an arm cannot reach it, the rigid part and the deformation shrink until both can.
@@ -4695,7 +4700,8 @@ const yRot = (deg, c, h) => { const q = new THREE.Quaternion().setFromAxisAngle(
 
 // 1 · a 3D beam standing on the ground, grasped at the top by one arm
 mods.ex1 = makeAdv({ id: "ex1", chip: () => S("Ej. 1 · Viga","Ex. 1 · Beam"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
-  preset: { ...CAMP, vmaxA: .3, scen: "ground", obj: "bar", arms: 1, task: "deform", robot: "ur5", diff: "medium", mu: .02 },
+  preset: { ...CAMP, vmaxL: .03, vmaxA: .15, scen: "ground", obj: "bar", arms: 1, task: "deform", robot: "ur5", diff: "medium", mu: .02 },
+  visPick: true,                                  // servoed nodes chosen among those a fixed sensor in front would see
   dims: { barV: { n: [3, 21, 3], sp: [50, 30, 50] } },   // 0.6 m tall, 10 cm × 10 cm section, a node every 3 cm along the length
   // targets: pure bending, never stretching. The top moves sideways by d (4–13 cm) in a random direction, drops so that its
   // distance to the base never exceeds the rest length, and tilts with the bend; a small turn about the vertical is added.
@@ -4717,13 +4723,14 @@ mods.ex1 = makeAdv({ id: "ex1", chip: () => S("Ej. 1 · Viga","Ex. 1 · Beam"), 
 // 2 · two arms squeeze a ring (circular or square), then rotate it — a sequence of targets
 mods.ex2 = makeAdv({ id: "ex2", chip: () => S("Ej. 2 · Anillo","Ex. 2 · Ring"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
   preset: { ...CAMP, obj: "ring", arms: 2, task: "script", robot: "ur5", skin: true, mu: .02, vmaxA: .3 },   // MPC: 0.3 rad/s (rotations keep up with translations)
+  visPick: true,                                  // servoed nodes chosen among those a fixed sensor in front would see
   title: () => S("Ejemplo 2 · Apretar y girar un anillo", "Example 2 · Squeeze and rotate a ring"),
   script: (() => {
     const squeeze = (ctx, k, f) => { const g = ctx.grips[k], W = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest), dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(); return g.hRest.clone().addScaledVector(dir, f * W); };
     const sq = (ctx, f) => ctx.grips.map((g, k) => ({ h: squeeze(ctx, k, f), R: new ctx.Q() }));
     return [
       { label: () => S("Objetivo 1/4 · Apretar el anillo","Target 1/4 · Squeeze the ring"), goal: ctx => sq(ctx, .12) },
-      { label: () => S("Objetivo 2/4 · Girarlo 30° apretado y llevarlo arriba y hacia la cámara","Target 2/4 · Rotate it 30° while squeezed and carry it up and towards the camera"),
+      { label: () => S("Objetivo 2/4 · Girarlo 30° apretado y llevarlo arriba y hacia delante","Target 2/4 · Rotate it 30° while squeezed and carry it up and towards the front"),
         goal: ctx => rigidGoal(ctx, s => sq(ctx, .12*s), 30, new THREE.Vector3(0, .07, .07)) },
       { label: () => S("Objetivo 3/4 · Girarlo −20°, aflojar un poco y desplazarlo a un lado","Target 3/4 · Rotate it −20°, loosen a little and shift it sideways"),
         goal: ctx => rigidGoal(ctx, s => sq(ctx, .06*s), -20, new THREE.Vector3(.06, .03, -.03)) },
@@ -4735,11 +4742,11 @@ mods.ex2 = makeAdv({ id: "ex2", chip: () => S("Ej. 2 · Anillo","Ex. 2 · Ring")
     <p class="note">${S("El anillo circular está hecho con la retícula (bordes escalonados); se dibuja con una superficie lisa que contiene todos sus nodos.","The circular ring is made with the lattice (stepped edges); it is drawn with a smooth surface that contains all its nodes.")}</p>
     ${exRobotPick(api)}${exHow(true)}${exPath()}${exCtrl(api)}${exCam()}` });
 
-// 3 · a belt shaped by two arms — a sequence of targets, with adjustable gravity
-mods.ex3 = makeAdv({ id: "ex3", chip: () => S("Ej. 3 · Cinta","Ex. 3 · Belt"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
+// 3 · a strip shaped by two arms — a sequence of targets, with adjustable gravity
+mods.ex3 = makeAdv({ id: "ex3", chip: () => S("Ej. 3 · Cinta","Ex. 3 · Strip"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
   preset: { ...CAMP, mpcQ: 2.5, obj: "belt3", arms: 2, task: "script", robot: "ur5", grav: .2, skin: true, mu: .05, nServo: 8 },
   dims: { belt3: { n: [31, 5, 3], sp: [22, 20, 6] } },
-  title: () => S("Ejemplo 3 · Una cinta con dos brazos", "Example 3 · A belt with two arms"),
+  title: () => S("Ejemplo 3 · Una cinta con dos brazos", "Example 3 · A strip with two arms"),
   camElev: .9, camDist: .75,                                  // the camera looks down at about 40°, so it sees the belt's wide face
   servoPick: L => {                               // 8 nodes on the top face (visible from the camera): 5 on the front edge, 3 on the back edge
     const k = L.nz - 1, out = [5, 10, 15, 20, 25].map(i => L.at(i, L.ny - 1, k)).concat([8, 15, 22].map(i => L.at(i, 0, k)));
@@ -4747,16 +4754,16 @@ mods.ex3 = makeAdv({ id: "ex3", chip: () => S("Ej. 3 · Cinta","Ex. 3 · Belt"),
   },
   script: (() => {
     const closer = (ctx, k, f) => { const g = ctx.grips[k], dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(), L = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest); return g.hRest.clone().addScaledVector(dir, f * L); };
-    // deformation about the rest pose: ends closer (sag), the whole belt rolled about its long axis, ends twisted/curved in opposite senses, one end lifted
+    // deformation about the rest pose: ends closer (sag), the whole strip rolled about its long axis, ends twisted/curved in opposite senses, one end lifted
     const belt = (ctx, o) => s => ctx.grips.map((g, k) => {
       const sg = k ? -1 : 1, h = closer(ctx, k, o.cl ?? .03);
       if (k) h.y += s*(o.lift || 0);
       return { h, R: qAx(X3, s*((o.roll || 0) + sg*(o.tw || 0))).multiply(qAx(Y3, s*sg*(o.cv || 0))) };
     });
     return [
-      { label: () => S("Objetivo 1/5 · Combarla y girarla 30° sobre su eje, hacia la cámara","Target 1/5 · Let it sag and roll it 30° about its axis, towards the camera"),
+      { label: () => S("Objetivo 1/5 · Combarla y girarla 30° sobre su eje, hacia delante","Target 1/5 · Let it sag and roll it 30° about its axis, towards the front"),
         goal: ctx => rigidGoal(ctx, belt(ctx, { roll: 30 }), 0, new THREE.Vector3()) },
-      { label: () => S("Objetivo 2/5 · Llevarla: subirla y acercarla a la cámara girándola 20° sobre la vertical","Target 2/5 · Carry it: lift it and bring it towards the camera, turning it 20° about the vertical"),
+      { label: () => S("Objetivo 2/5 · Llevarla: subirla y traerla hacia delante girándola 20° sobre la vertical","Target 2/5 · Carry it: lift it and bring it towards the front, turning it 20° about the vertical"),
         goal: ctx => rigidGoal(ctx, belt(ctx, { roll: 30 }), 20, new THREE.Vector3(0, .07, .06)) },
       { label: () => S("Objetivo 3/5 · Torcerla: girar los extremos en sentidos opuestos","Target 3/5 · Twist it: turn the ends in opposite directions"),
         goal: ctx => rigidGoal(ctx, belt(ctx, { roll: 30, tw: 20 }), 20, new THREE.Vector3(0, .07, .06)) },
@@ -4765,7 +4772,7 @@ mods.ex3 = makeAdv({ id: "ex3", chip: () => S("Ej. 3 · Cinta","Ex. 3 · Belt"),
       { label: () => S("Objetivo 5/5 · Volver a reposo","Target 5/5 · Back to rest"), goal: ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() })) }
     ];
   })(),
-  intro: api => RAW`<p>${S("Una <b>cinta</b> larga, ancha y fina (31 × 5 × 3 nodos, unos 66 × 8 × 1,2 cm), con una pinza en cada extremo. Cinco objetivos que combinan deformación y movimiento rígido: combarla y girarla sobre su eje; llevarla; <b>torcerla</b>; curvarla levantando un extremo; y volver. Se servocontrolan 8 nodos de la cara que ve la cámara.","A long, wide, thin <b>belt</b> (31 × 5 × 3 nodes, about 66 × 8 × 1.2 cm), with a gripper at each end. Five targets combining deformation and rigid motion: let it sag and roll it about its axis; carry it; <b>twist</b> it; curve it lifting one end; and back. 8 nodes on the face the camera sees are servoed.")}</p>
+  intro: api => RAW`<p>${S("Una <b>cinta</b> larga, ancha y fina (31 × 5 × 3 nodos, unos 66 × 8 × 1,2 cm), con una pinza en cada extremo. Cinco objetivos que combinan deformación y movimiento rígido: combarla y girarla sobre su eje; llevarla; <b>torcerla</b>; curvarla levantando un extremo; y volver. Se servocontrolan 8 nodos de la cara de arriba.","A long, wide, thin <b>strip</b> (31 × 5 × 3 nodes, about 66 × 8 × 1.2 cm), with a gripper at each end. Five targets combining deformation and rigid motion: let it sag and roll it about its axis; carry it; <b>twist</b> it; curve it lifting one end; and back. 8 nodes on the top face are servoed.")}</p>
     ${sliderHTML("ex3-grav", S("gravedad","gravity"), 0, 1, .05, api.cfg.grav)}
     <p class="note">${S(RAW`Rodar los dos extremos a la vez sobre el eje largo apenas mueve los nodos (palanca de 4 cm): es una dirección débil de ⟦J_{sh}⟧, y con órdenes muy agresivas el control deriva por ella. Por eso aquí el MPC usa ⟦q=2.5⟧ mm (y la ley proporcional, ⟦\mu=0.05⟧).`,RAW`Rolling both ends together about the long axis barely moves the nodes (a 4 cm lever): it is a weak direction of ⟦J_{sh}⟧, and with very aggressive commands the control drifts along it. That is why the MPC uses ⟦q=2.5⟧ mm here (and the proportional law, ⟦\mu=0.05⟧).`)}</p>
     ${exRobotPick(api)}${exHow(true)}${exPath()}${exCtrl(api)}${exCam()}`,
@@ -4836,35 +4843,35 @@ mods.ex4 = makeAdv({ id: "ex4", chip: () => S("Ej. 4 · Tela y persona","Ex. 4 �
     if ($("ex4-c")) $("ex4-c").onclick = () => { EX4C = null; api.repickServo(); };
   } });
 
-// 6 · a failure at a bifurcation: a belt standing on its edge, compressed past its buckling load while asked to stay straight.
+// 6 · a failure at a bifurcation: a strip standing on its edge, compressed past its buckling load while asked to stay straight.
 // The straight shape is still an equilibrium but an unstable one; the linear ASAP model has no buckling and no sides to choose
 mods.ex6 = makeAdv({ id: "ex6", chip: () => S("Ej. 6 · Fallo: pandeo","Ex. 6 · Failure: buckling"), robots: true, frames: true, group: exGroup, robotChoices: EXR,
   preset: { ...CAMP, mpcQ: 2.5, obj: "belt3", arms: 2, task: "script", robot: "ur5", grav: 0, skin: true, mu: .05, nServo: 8 },
   dims: { belt3: { n: [31, 5, 3], sp: [22, 20, 6] } }, camElev: .45, camDist: .8,
   servoPick: L => { const k = L.nz - 1; return [6, 10, 15, 20, 24].map(i => L.at(i, L.ny - 1, k)).concat([8, 15, 22].map(i => L.at(i, 0, k))); },
-  title: () => S("Ejemplo 6 · Un fallo en una bifurcación: comprimir una cinta sin que pandee","Example 6 · A failure at a bifurcation: compressing a belt without letting it buckle"),
+  title: () => S("Ejemplo 6 · Un fallo en una bifurcación: comprimir una cinta sin que pandee","Example 6 · A failure at a bifurcation: compressing a strip without letting it buckle"),
   script: (() => {
     const closer = (ctx, k, f) => { const g = ctx.grips[k], dir = ctx.objCenter.clone().sub(g.hRest).setY(0).normalize(), L = ctx.grips[0].hRest.distanceTo(ctx.grips[1].hRest); return g.hRest.clone().addScaledVector(dir, f * L); };
-    // without gravity the target is the belt kept straight (given directly); with gravity it is the real equilibrium (computed)
+    // without gravity the target is the strip kept straight (given directly); with gravity it is the real equilibrium (computed)
     return [
       { label: () => S("Objetivo 1/3 · Extremos un 1 % más juntos (por debajo del pandeo)","Target 1/3 · Ends 1% closer (below buckling)"), goal: ctx => ctx.grips.map((g, k) => ({ h: closer(ctx, k, .005), R: new ctx.Q() })), shape: (x, c) => x.sub(c).multiply(new THREE.Vector3(.99, 1, 1)).add(c), shapeNoGrav: true },
       { label: () => S("Objetivo 2/3 · Extremos un 4 % más juntos (más allá del pandeo)","Target 2/3 · Ends 4% closer (past buckling)"), goal: ctx => ctx.grips.map((g, k) => ({ h: closer(ctx, k, .02), R: new ctx.Q() })), shape: (x, c) => x.sub(c).multiply(new THREE.Vector3(.96, 1, 1)).add(c), shapeNoGrav: true },
       { label: () => S("Objetivo 3/3 · Volver a reposo","Target 3/3 · Back to rest"), goal: ctx => ctx.grips.map(g => ({ h: g.hRest.clone(), R: new ctx.Q() })) }
     ];
   })(),
-  intro: api => RAW`<p>${S("Un fallo en una <b>bifurcación</b>. La cinta del ejemplo 3, <b>sin gravedad</b>. Los objetivos acercan sus extremos y piden que siga <b>recta</b>. Con poca compresión (objetivo 1) converge. Con más (objetivo 2) supera su <b>carga de pandeo</b>: la forma recta es un equilibrio <b>inestable</b> y la cinta se dobla hacia un lado; el control la empuja de vuelta, la pasa al otro, y el error oscila sin converger. ASAP es lineal: para él no hay formas inestables ni lado que elegir.","A failure at a <b>bifurcation</b>. The belt from example 3, <b>without gravity</b>. The targets bring its ends closer and ask it to stay <b>straight</b>. With little compression (target 1) it converges. With more (target 2) it goes past its <b>buckling load</b>: the straight shape is an <b>unstable</b> equilibrium and the belt bends to one side; the control pushes it back, over to the other side, and the error oscillates without converging. ASAP is linear: for it there are no unstable shapes and no side to choose.")}</p>
+  intro: api => RAW`<p>${S("Un fallo en una <b>bifurcación</b>. La cinta del ejemplo 3, <b>sin gravedad</b>. Los objetivos acercan sus extremos y piden que siga <b>recta</b>. Con poca compresión (objetivo 1) converge. Con más (objetivo 2) supera su <b>carga de pandeo</b>: la forma recta es un equilibrio <b>inestable</b> y la cinta se dobla hacia un lado; el control la empuja de vuelta, la pasa al otro, y el error oscila sin converger. ASAP es lineal: para él no hay formas inestables ni lado que elegir.","A failure at a <b>bifurcation</b>. The strip from example 3, <b>without gravity</b>. The targets bring its ends closer and ask it to stay <b>straight</b>. With little compression (target 1) it converges. With more (target 2) it goes past its <b>buckling load</b>: the straight shape is an <b>unstable</b> equilibrium and the strip bends to one side; the control pushes it back, over to the other side, and the error oscillates without converging. ASAP is linear: for it there are no unstable shapes and no side to choose.")}</p>
     <div class="callout green">${S("<b>Una salida: que algo elija el lado.</b> Sube la <b>gravedad</b> (por ejemplo a 0,1) y vuelve a pedir los objetivos: la gravedad decide hacia dónde se dobla, no hay bifurcación, el objetivo pasa a ser esa forma real combada y el mismo control converge.","<b>A way out: let something pick the side.</b> Raise the <b>gravity</b> (for instance to 0.1) and ask for the targets again: gravity decides which way it bends, there is no bifurcation, the target becomes that real sagging shape and the same control converges.")}</div>
     ${sliderHTML("ex6-grav", S("gravedad","gravity"), 0, 1, .05, api.cfg.grav)}
     ${exRobotPick(api)}${exHow(true)}${exCtrl(api)}${exCam()}`,
   introBind: api => { const el = $("ex6-grav"); if (el){ el.oninput = () => { $("ex6-grav-v").textContent = el.value; api.setGrav(+el.value); }; el.onchange = () => { api.reset(); api.newTarget(); api.renderUI(); }; } } });
 
-// 7 · a failure from an unmodelled contact: a low wall stands behind the middle of the belt and the task is to move the belt
+// 7 · a failure from an unmodelled contact: a low wall stands behind the middle of the strip and the task is to move the belt
 // back past it. The target (planned without the post) is fine, but neither ASAP nor the proportional law know about the post:
-// the belt snags on it. Way out: a plan with via-points that goes over the wall
+// the strip snags on it. Way out: a plan with via-points that goes over the wall
 const EX7back = ctx => ctx.grips.map(g => ({ h: g.hRest.clone().add(new THREE.Vector3(0, 0, -.2)), R: new ctx.Q() }));
 const EX7up = (dy, dz) => ctx => ctx.grips.map(g => ({ h: g.hRest.clone().add(new THREE.Vector3(0, dy, dz)), R: new ctx.Q() }));
-const EX7D = [ { label: () => S("Objetivo · La cinta 20 cm hacia atrás, al otro lado de la pared (plan directo)","Target · The belt 20 cm back, past the wall (direct plan)"), goal: EX7back } ];
-const EX7V = [ { label: () => S("Paso 1/3 · Subir la cinta por encima de la pared","Step 1/3 · Lift the belt above the wall"), goal: EX7up(.18, 0) },
+const EX7D = [ { label: () => S("Objetivo · La cinta 20 cm hacia atrás, al otro lado de la pared (plan directo)","Target · The strip 20 cm back, past the wall (direct plan)"), goal: EX7back } ];
+const EX7V = [ { label: () => S("Paso 1/3 · Subir la cinta por encima de la pared","Step 1/3 · Lift the strip above the wall"), goal: EX7up(.18, 0) },
                { label: () => S("Paso 2/3 · Llevarla hacia atrás, por encima","Step 2/3 · Carry it back, above it"), goal: EX7up(.18, -.2) },
                { label: () => S("Paso 3/3 · Bajarla: el mismo objetivo final que el plan directo","Step 3/3 · Lower it: the same final target as the direct plan"), goal: EX7back } ];
 const EX7S = EX7D.slice();
@@ -4876,9 +4883,9 @@ mods.ex7 = makeAdv({ id: "ex7", chip: () => S("Ej. 7 · Fallo: contacto","Ex. 7 
   servoPick: L => { const k = L.nz - 1; return [5, 10, 15, 20, 25].map(i => L.at(i, L.ny - 1, k)).concat([8, 15, 22].map(i => L.at(i, 0, k))); },
   title: () => S("Ejemplo 7 · Un fallo por un contacto no modelado: una pared en el camino","Example 7 · A failure from an unmodelled contact: a wall in the way"),
   script: EX7S,
-  intro: api => RAW`<p>${S("Un fallo por un <b>contacto no modelado</b>. Detrás de la cinta hay una <b>pared baja</b> (marrón) y la tarea es llevarla <b>20 cm hacia atrás</b>, al otro lado. El objetivo se calculó sin la pared, igual que la ve el modelo; el simulador sí la tiene (contacto sin rozamiento). Con el <b>plan directo</b>, el centro de la cinta choca con la pared y se engancha, mientras el control sigue empujando hacia donde su modelo dice que irá: el error no baja.","A failure from an <b>unmodelled contact</b>. Behind the belt there is a <b>low wall</b> (brown) and the task is to move it <b>20 cm back</b>, past the wall. The target was computed without the wall, as the model sees it; the simulator does have it (frictionless contact). With the <b>direct plan</b>, the middle of the belt hits the wall and gets hooked, while the control keeps pushing where its model says it will go: the error does not drop.")}</p>
+  intro: api => RAW`<p>${S("Un fallo por un <b>contacto no modelado</b>. Detrás de la cinta hay una <b>pared baja</b> (marrón) y la tarea es llevarla <b>20 cm hacia atrás</b>, al otro lado. El objetivo se calculó sin la pared, igual que la ve el modelo; el simulador sí la tiene (contacto sin rozamiento). Con el <b>plan directo</b>, el centro de la cinta choca con la pared y se engancha, mientras el control sigue empujando hacia donde su modelo dice que irá: el error no baja.","A failure from an <b>unmodelled contact</b>. Behind the strip there is a <b>low wall</b> (brown) and the task is to move it <b>20 cm back</b>, past the wall. The target was computed without the wall, as the model sees it; the simulator does have it (frictionless contact). With the <b>direct plan</b>, the middle of the strip hits the wall and gets hooked, while the control keeps pushing where its model says it will go: the error does not drop.")}</p>
     <div style="margin:6px 0"><span class="tlabel">${S("Plan","Plan")}</span> <span class="seg"><button id="ex7-d" class="${EX7plan === "direct" ? "on" : ""}">${S("directo (falla)","direct (fails)")}</button><button id="ex7-v" class="${EX7plan === "via" ? "on" : ""}">${S("por encima (salida)","over the top (way out)")}</button></span></div>
-    <div class="callout green">${S("<b>Una salida: planificar alrededor del obstáculo.</b> «Por encima» alcanza el mismo objetivo final en tres pasos (pulsa «Nuevo objetivo» entre ellos): subir la cinta, llevarla hacia atrás por encima de la pared y bajarla. La ley de control no cambia: un planificador que conoce el entorno le da puntos intermedios.","<b>A way out: plan around the obstacle.</b> “Over the top” reaches the same final target in three steps (press “New target” between them): lift the belt, carry it back above the wall and lower it. The control law does not change: a planner that knows the environment gives it intermediate points.")}</div>
+    <div class="callout green">${S("<b>Una salida: planificar alrededor del obstáculo.</b> «Por encima» alcanza el mismo objetivo final en tres pasos (pulsa «Nuevo objetivo» entre ellos): subir la cinta, llevarla hacia atrás por encima de la pared y bajarla. La ley de control no cambia: un planificador que conoce el entorno le da puntos intermedios.","<b>A way out: plan around the obstacle.</b> “Over the top” reaches the same final target in three steps (press “New target” between them): lift the strip, carry it back above the wall and lower it. The control law does not change: a planner that knows the environment gives it intermediate points.")}</div>
     <p class="note">${S("El Ned2 es demasiado pequeño para este recorrido.","The Ned2 is too small for this path.")}</p>
     ${exRobotPick(api, ["ur5", "irb120"])}${exHow(true)}${exCtrl(api)}${exCam()}`,
   introBind: api => {
