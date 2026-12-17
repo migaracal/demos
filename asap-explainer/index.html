@@ -4531,6 +4531,28 @@ mods.ex_part = (function(){
 // ---------------------------------------------------------------------
 // 4 · Towards control: J_fg, J_sg (31–32), the gripper x_h, v_h, G_gh (33), J_sh (34), control: MPC (35–37) or proportional
 // ---------------------------------------------------------------------
+// a circular arrow for an angular velocity ω: an axis line from the origin along ω, and an arc around it (about the gripped block)
+// (right-hand rule) whose sweep grows with |ω|, ending in an arrow head
+function makeSpin(scene, color){
+  const mat = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: .9 }), g = new THREE.Group();   // drawn on top of the nodes
+  const axis = new THREE.Mesh(new THREE.CylinderGeometry(.016, .016, 1, 8), mat), head = new THREE.Mesh(new THREE.ConeGeometry(.065, .17, 14), mat);
+  const arc = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+  g.add(axis); g.add(arc); g.add(head); [axis, arc, head].forEach(m => m.renderOrder = 10); g.visible = false; scene.add(g);
+  return { g, axis, arc, head };
+}
+function setSpin(a, from, w, k = .8, off = .2, R = .5){
+  const L = w.length();
+  if (L < 1e-4){ a.g.visible = false; return; }
+  a.g.visible = true;
+  const ax = w.clone().normalize(); a.g.position.copy(from); a.g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ax);
+  a.axis.scale.set(1, off + .45, 1); a.axis.rotation.set(Math.PI/2, 0, 0); a.axis.position.set(0, 0, (off + .45)/2);
+  const sweep = Math.min(1.8*Math.PI, 2.6*k*L), pts = [];
+  for (let i = 0; i <= 40; i++){ const t = sweep*i/40; pts.push(new THREE.Vector3(R*Math.cos(t), R*Math.sin(t), off)); }
+  a.arc.geometry.dispose(); a.arc.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, .022, 8, false);
+  const e = pts[pts.length - 1], tan = new THREE.Vector3(-Math.sin(sweep), Math.cos(sweep), 0);
+  a.head.position.copy(e).addScaledVector(tan, .07); a.head.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tan);
+}
+
 mods.ex_ctrl = (function(){
   const M = { id: "ex_ctrl", sub: 0 };
   const NS = 4;
@@ -4541,7 +4563,7 @@ mods.ex_ctrl = (function(){
   let st = { v: [0, 0, 0], w: [0, 0, 0], h: null, R: new THREE.Quaternion(), target: null, run: false, alpha: 2, mu: .02, hist: [], tkind: "3d", law: "p", warm: null, rho: .1 }, axes, arrows = [], tgt = [], frameLbl, sLbl = [], vArr, wArr;
   M.init = function(){
     beamScene(M);
-    vArr = makeArrow(M.scene, 0xc2187a); wArr = makeArrow(M.scene, 0x7048e8); vArr.g.visible = wArr.g.visible = false;   // the gripper's twist: linear v and angular ω
+    vArr = makeArrow(M.scene, 0xc2187a); wArr = makeSpin(M.scene, 0x7048e8); vArr.g.visible = wArr.g.visible = false;   // the gripper's twist: linear v and angular ω
     axes = new THREE.AxesHelper(.5); axes.material.depthTest = false; axes.renderOrder = 20; M.scene.add(axes);   // drawn on top: its lines coincide with lattice edges
     frameLbl = exLabel(M.scene, () => S("pinza $x_h$","gripper $x_h$"), "#c2187a", .3);
     for (let k = 0; k < 8; k++){ arrows.push(makeArrow(M.scene, 0x1f6fb2)); const t = EX.sphere(M.scene, 0xd62828, .09); t.material.transparent = true; t.material.opacity = .45; t.visible = false; tgt.push(t); sLbl.push(makeLabel(M.scene, "s" + (k+1), "#111", .22)); }
@@ -4601,8 +4623,8 @@ mods.ex_ctrl = (function(){
     const J = M.sub === 2 ? Jsh(P) : null, u = st.v.concat(st.w);
     arrows.forEach((a, k) => { if (!J || k >= BEAM.servo.length){ a.g.visible = false; return; }
       const vel = new V(...[0,1,2].map(c => J[3*k+c].reduce((s, x, j) => s + x*u[j], 0))); setArrow(a, P[BEAM.servo[k]], vel.multiplyScalar(.8)); });
-    // the chosen twist itself, at the gripper (same scale as the blue arrows): v in magenta, ω (along its axis) in violet
-    if (M.sub === 2){ setArrow(vArr, st.h, new V(...st.v).multiplyScalar(.8)); setArrow(wArr, st.h, new V(...st.w).multiplyScalar(.8)); } else vArr.g.visible = wArr.g.visible = false;
+    // the chosen twist itself, at the gripper: v in magenta (same scale as the blue arrows), ω in violet as a circular arrow about its axis
+    if (M.sub === 2){ setArrow(vArr, st.h, new V(...st.v).multiplyScalar(.8)); setSpin(wArr, st.h, new V(...st.w)); } else vArr.g.visible = wArr.g.visible = false;
     tgt.forEach((t, k) => { t.visible = M.sub === 3 && !!st.target && k < BEAM.servo.length; if (t.visible) t.position.copy(st.target[k]); });
     sLbl.forEach((l, k) => { l.visible = k < BEAM.servo.length; if (l.visible) l.position.copy(P[BEAM.servo[k]]).add(new V(0, .2, 0)); });
   };
