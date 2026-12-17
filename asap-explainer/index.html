@@ -3259,7 +3259,7 @@ function makeAdv(opt){
     return { t: new V(r(), .7 * r(), r()), e: [.12 * r(), .12 * r(), .12 * r()] };
   }
   function perturb(t){
-    const A = cfg.pert, T0 = PMOVE + PHOLD, k = Math.floor(t / T0), tau = t - k * T0;
+    const A = cfg.pert, T0 = PMOVE + (cfg.pHold ?? PHOLD), k = Math.floor(t / T0), tau = t - k * T0;
     const a = personPose(k), b = personPose(k + 1), w = tau < PMOVE ? (1 - Math.cos(Math.PI * tau / PMOVE)) / 2 : 1;
     anc.t.copy(a.t).lerp(b.t, w).multiplyScalar(A);
     const e = a.e.map((v, i) => (v + (b.e[i] - v) * w) * A / .06);
